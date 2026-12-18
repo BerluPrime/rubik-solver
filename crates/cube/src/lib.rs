@@ -1,0 +1,20 @@
+//! Modèle de Rubik's Cube 3x3x3 et solveur « méthode débutant » (couche par couche).
+//!
+//! - [`CubieCube`] : représentation par pièces (permutation + orientation des coins et arêtes).
+//! - [`facelet`] : représentation par autocollants (54 facettes) et conversions.
+//! - [`geometry`] : position 3D de chaque facette, utilisée par le visualiseur.
+//! - [`solver`] : résolution en 7 étapes nommées, chacune découpée en sous-étapes.
+
+pub mod cubie;
+pub mod facelet;
+pub mod geometry;
+pub mod moves;
+pub mod scramble;
+mod search;
+pub mod solver;
+
+pub use cubie::{CubeError, CubieCube};
+pub use facelet::{Color, Facelets};
+pub use moves::{format_moves, parse_moves, Face, Move, ParseMoveError};
+pub use scramble::{random_scramble, Rng};
+pub use solver::{solve, Solution, SolveError, Stage, Step};

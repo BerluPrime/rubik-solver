@@ -1,0 +1,10 @@
+[package]
+name = "rubik-viewer"
+description = "Visualiseur 3D animé de la résolution du Rubik's Cube"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cube = { path = "../cube" }
+macroquad = "0.4"

@@ -1,0 +1,13 @@
+[package]
+name = "rubik-cli"
+description = "Résout un Rubik's Cube dans le terminal, étape par étape"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rubik"
+path = "src/main.rs"
+
+[dependencies]
+cube = { path = "../cube" }

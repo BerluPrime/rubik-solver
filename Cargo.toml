@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/cube", "crates/cli", "crates/viewer"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+# Le solveur fait de la recherche : on optimise un peu même en debug,
+# et beaucoup les dépendances (macroquad).
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

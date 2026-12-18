@@ -1,0 +1,8 @@
+[package]
+name = "cube"
+description = "Modèle du Rubik's Cube 3x3 et solveur couche par couche, étape par étape"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
