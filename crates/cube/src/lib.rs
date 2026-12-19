@@ -10,6 +10,9 @@ pub mod facelet;
 pub mod geometry;
 pub mod moves;
 pub mod n2x2;
+// Consommé par les étapes centres, arêtes et parités (à venir) : d'ici là, non utilisé.
+#[allow(dead_code)]
+mod nalgs;
 pub mod ncube;
 pub mod nmove;
 pub mod nsearch;
