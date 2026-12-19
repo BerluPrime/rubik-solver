@@ -1,13 +1,16 @@
-//! Visualiseur 3D : affiche le cube mélangé puis anime la solution étape par étape.
+//! Visualiseur 3D : peindre un cube N×N, le manipuler, et animer sa résolution étape par étape.
 
+mod anim;
+mod play;
 mod player;
 mod render;
+mod shell;
 mod ui;
 
 use cube::{format_moves, parse_moves, random_scramble, CubieCube, NCube, Rng};
 use macroquad::prelude::*;
 
-use player::Player;
+use shell::{Mode, Shell};
 
 fn window_conf() -> Conf {
     Conf {
@@ -46,27 +49,21 @@ fn initial_cube() -> Result<(NCube, String), String> {
 
 #[macroquad::main(window_conf)]
 async fn main() {
-    let mut app = match initial_cube().and_then(|(cube, text)| Player::new(cube, text)) {
-        Ok(app) => app,
+    let (cube, label) = match initial_cube() {
+        Ok(start) => start,
         Err(e) => {
             eprintln!("erreur : {e}");
             return;
         }
     };
+    let mut shell = Shell::new(cube, Mode::Solve, label);
 
     loop {
-        if is_key_pressed(KeyCode::M) {
-            let scramble = random_scramble(&mut Rng::from_time(), 25);
-            let start = NCube::from_cubie(&CubieCube::from_moves(&scramble));
-            if let Ok(new_app) = Player::new(start, format_moves(&scramble)) {
-                app = new_app.with_camera_of(&app);
-            }
-        }
         if is_key_pressed(KeyCode::Escape) {
             break;
         }
-        app.update(get_frame_time());
-        app.draw();
+        shell.update(get_frame_time());
+        shell.draw();
         next_frame().await
     }
 }

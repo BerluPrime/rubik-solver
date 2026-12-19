@@ -4,7 +4,7 @@ use cube::{format_nmoves, solve, NCube, NMove};
 use macroquad::prelude::*;
 
 use crate::render::{draw_rubik, Orbit, Turn};
-use crate::ui::{measure, text, wrap, ACCENT, DIM, DONE, PANEL, TEXT};
+use crate::ui::{measure, text, wrap, ACCENT, BANNER_H, DIM, DONE, PANEL, TEXT};
 
 /// Pause automatique entre deux étapes pendant la lecture (secondes).
 const STAGE_PAUSE: f32 = 0.9;
@@ -59,8 +59,6 @@ pub struct Player {
     pause: f32,
     /// Quarts de tour par seconde.
     speed: f32,
-    orbit: Orbit,
-    last_mouse: Option<Vec2>,
     show_help: bool,
 }
 
@@ -130,8 +128,6 @@ impl Player {
             playing: false,
             pause: 0.0,
             speed: 2.5,
-            orbit: Orbit::default(),
-            last_mouse: None,
             show_help: true,
         })
     }
@@ -145,8 +141,8 @@ impl Player {
         c
     }
 
-    pub fn with_camera_of(mut self, other: &Player) -> Player {
-        self.orbit = other.orbit;
+    /// Reprend la vitesse et l'aide d'un lecteur précédent.
+    pub fn with_settings_of(mut self, other: &Player) -> Player {
         self.speed = other.speed;
         self.show_help = other.show_help;
         self
@@ -297,32 +293,13 @@ impl Player {
         if is_key_pressed(KeyCode::H) {
             self.show_help = !self.show_help;
         }
-
-        // Caméra : glisser pour tourner, molette pour zoomer
-        let mouse = Vec2::from(mouse_position());
-        if is_mouse_button_down(MouseButton::Left) {
-            if let Some(last) = self.last_mouse {
-                let d = mouse - last;
-                self.orbit.yaw -= d.x * 0.008;
-                self.orbit.pitch = (self.orbit.pitch + d.y * 0.008).clamp(-1.45, 1.45);
-            }
-            self.last_mouse = Some(mouse);
-        } else {
-            self.last_mouse = None;
-        }
-        let wheel = mouse_wheel().1;
-        if wheel != 0.0 {
-            self.orbit.dist = (self.orbit.dist - wheel.signum() * 0.5).clamp(5.0, 20.0);
-        }
     }
 
     // ------------------------------------------------------------------
     // Dessin
 
-    pub fn draw(&self) {
-        clear_background(Color::from_rgba(26, 28, 36, 255));
-
-        set_camera(&self.orbit.camera());
+    pub fn draw(&self, orbit: &Orbit) {
+        set_camera(&orbit.camera());
         let turn = self.anim.as_ref().map(|a| Turn { mv: a.mv, t: a.t });
         draw_rubik(&self.cube, turn.as_ref());
 
@@ -449,14 +426,16 @@ impl Player {
             "R  Fin   debut / fin",
             "+ -      vitesse",
             "M        nouveau melange",
+            "Tab      manipuler le cube",
             "Souris   tourner, molette zoom",
             "H        masquer l'aide",
         ];
         let w = 300.0;
         let x = screen_width() - w - 14.0;
-        draw_rectangle(x, 14.0, w, 22.0 * lines.len() as f32 + 16.0, PANEL);
+        let top = BANNER_H + 10.0;
+        draw_rectangle(x, top, w, 22.0 * lines.len() as f32 + 16.0, PANEL);
         for (i, l) in lines.iter().enumerate() {
-            text(l, x + 12.0, 36.0 + 22.0 * i as f32, 18.0, DIM);
+            text(l, x + 12.0, top + 22.0 + 22.0 * i as f32, 18.0, DIM);
         }
     }
 }
