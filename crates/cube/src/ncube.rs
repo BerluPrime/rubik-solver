@@ -13,7 +13,7 @@ use std::sync::{Mutex, OnceLock};
 use std::fmt;
 
 use crate::cubie::CubeError;
-use crate::facelet::Color;
+use crate::facelet::{Color, CORNER_FACELET, EDGE_FACELET};
 use crate::geometry::{face_normal, rotate90, IVec3};
 use crate::moves::Face;
 use crate::nmove::NMove;
@@ -252,6 +252,44 @@ impl NCube {
         }
         counts
     }
+}
+
+/// Facettes de chacun des 8 coins d'un cube N×N, dans l'ordre de `CORNER_FACELET`
+/// (positions URF UFL ULB UBR DFR DLF DBL DRB, facettes dans le même ordre).
+pub(crate) fn corner_facelets_n(n: usize) -> [[usize; 3]; 8] {
+    let m = n as i32 - 1;
+    let mut out = [[0; 3]; 8];
+    for (k, corner) in CORNER_FACELET.iter().enumerate() {
+        for (j, &f) in corner.iter().enumerate() {
+            // Le coin 3×3 donne les signes de la position et la normale de chaque facette.
+            let (pos, normal) = facelet_geometry_n(3, f);
+            out[k][j] = facelet_index(n, pos.map(|v| v.signum() * m), normal);
+        }
+    }
+    out
+}
+
+/// Ailes d'un cube N×N : pour chaque arête (ordre de `EDGE_FACELET`), les N-2 paires de
+/// facettes, du côté négatif au côté positif de l'axe de l'arête. Vide pour N = 2.
+pub(crate) fn wing_facelets_n(n: usize) -> Vec<(usize, [usize; 2])> {
+    let m = n as i32 - 1;
+    let mut out = Vec::new();
+    for (e, edge) in EDGE_FACELET.iter().enumerate() {
+        let geo = [facelet_geometry_n(3, edge[0]), facelet_geometry_n(3, edge[1])];
+        // L'axe de l'arête est celui où la pièce 3×3 est au milieu.
+        let axis = (0..3).find(|&a| geo[0].0[a] == 0).unwrap();
+        for t in 0..n.saturating_sub(2) {
+            let along = 2 * (t as i32 + 1) - m;
+            let mut pair = [0; 2];
+            for (j, (pos, normal)) in geo.iter().enumerate() {
+                let mut p = pos.map(|v| v.signum() * m);
+                p[axis] = along;
+                pair[j] = facelet_index(n, p, *normal);
+            }
+            out.push((e, pair));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

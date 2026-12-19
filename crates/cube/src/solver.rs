@@ -68,6 +68,8 @@ impl Solution {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SolveError {
     Invalid(CubeError),
+    /// Cube N×N impossible à obtenir en tournant un vrai cube (message lisible).
+    Impossible(String),
     Internal(String),
 }
 
@@ -75,6 +77,7 @@ impl fmt::Display for SolveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SolveError::Invalid(e) => write!(f, "cube invalide : {e}"),
+            SolveError::Impossible(e) => write!(f, "cube impossible : {e}"),
             SolveError::Internal(e) => write!(f, "erreur interne du solveur : {e}"),
         }
     }
