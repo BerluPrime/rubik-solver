@@ -73,6 +73,28 @@ pub fn in_layers(n: usize, m: NMove, pos: IVec3) -> bool {
     (m.outer as i32..=m.inner as i32).contains(&depth)
 }
 
+/// Mouvement d'un quart de tour qui emmène la facette `facelet` dans la direction `dir`
+/// (vecteur unitaire signé dans le plan de la facette) : c'est le geste « glisser le
+/// doigt sur le cube ». Panique si `dir` est parallèle à la normale de la facette.
+pub fn turn_from_drag(n: usize, facelet: usize, dir: IVec3) -> NMove {
+    let (pos, normal) = facelet_geometry_n(n, facelet);
+    // La rotation de +90° autour de w = normale × dir pousse la facette vers dir.
+    let w = [
+        normal[1] * dir[2] - normal[2] * dir[1],
+        normal[2] * dir[0] - normal[0] * dir[2],
+        normal[0] * dir[1] - normal[1] * dir[0],
+    ];
+    let axis = w.iter().position(|&v| v != 0).expect("direction parallèle à la normale");
+    let s = w[axis];
+    let p = pos[axis];
+    let positive = [Face::R, Face::U, Face::F][axis];
+    let (face, sigma) = if p >= 0 { (positive, 1) } else { (positive.opposite(), -1) };
+    let depth = (n as i32 - 1 - sigma * p) / 2 + 1;
+    // Un quart horaire de `face` est une rotation de signe -sigma autour de l'axe.
+    let turns = if s == -sigma { 1 } else { 3 };
+    NMove::slice(face, depth as u8, turns)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NCubeError {
     BadLength(usize),
@@ -303,6 +325,46 @@ mod tests {
         assert!(!in_layers(4, NMove::slice(Face::R, 2, 1), [3, 0, 0]));
         assert!(in_layers(4, NMove::slice(Face::L, 2, 1), [-1, 3, 3]));
         assert!(!in_layers(4, NMove::slice(Face::L, 2, 1), [1, 3, 3]));
+    }
+
+    #[test]
+    fn drag_front_right_up_is_r() {
+        assert_eq!(turn_from_drag(3, 18 + 5, [0, 1, 0]), NMove::face_turn(Face::R, 1));
+    }
+
+    #[test]
+    fn drag_front_top_left_is_u() {
+        assert_eq!(turn_from_drag(3, 18 + 1, [-1, 0, 0]), NMove::face_turn(Face::U, 1));
+    }
+
+    #[test]
+    fn drag_top_middle_back_is_slice() {
+        assert_eq!(turn_from_drag(3, 7, [0, 0, -1]), NMove::slice(Face::R, 2, 1));
+    }
+
+    #[test]
+    fn drag_4x4_inner_down_is_2l() {
+        assert_eq!(turn_from_drag(4, 32 + 1, [0, -1, 0]), NMove::slice(Face::L, 2, 1));
+    }
+
+    #[test]
+    fn drag_moves_sticker_along_dir() {
+        let axes: [IVec3; 6] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+        for n in MIN_SIZE..=MAX_SIZE {
+            for i in 0..facelet_count(n) {
+                let (pos, normal) = facelet_geometry_n(n, i);
+                for dir in axes.iter().copied().filter(|d| d.iter().zip(normal).all(|(a, b)| a * b == 0)) {
+                    // Un seul autocollant marqué, pour le suivre.
+                    let mut c = NCube { n, facelets: vec![Color::U; facelet_count(n)] };
+                    c.set(i, Color::R);
+                    c.apply(turn_from_drag(n, i, dir));
+                    let j = c.facelets().iter().position(|&col| col == Color::R).unwrap();
+                    let (pos_j, normal_j) = facelet_geometry_n(n, j);
+                    let along: i32 = (0..3).map(|k| (pos_j[k] - pos[k]) * dir[k]).sum();
+                    assert!(along > 0 || normal_j != normal, "n {n}, facette {i}, dir {dir:?} -> {j}");
+                }
+            }
+        }
     }
 
     #[test]
