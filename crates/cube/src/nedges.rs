@@ -353,8 +353,21 @@ impl Edges {
     }
 
     /// Apparie une arête de plus, à n'importe quelle place libre (les arêtes `done` le sont
-    /// déjà et le restent) ; renvoie la sous-étape et la place de l'arête appariée.
-    fn pair_edge(&self, cube: &mut NCube, done: &[usize]) -> Result<(NStep, usize), SolveError> {
+    /// déjà et le restent) ; renvoie la sous-étape, la place de l'arête appariée et l'arête
+    /// (index de `EDGE_COLOR`) que la sous-étape nomme : une arête appariée par elle, de
+    /// préférence une qui ne l'était pas avant, et pas encore nommée (`named`).
+    fn pair_edge(
+        &self,
+        cube: &mut NCube,
+        done: &[usize],
+        named: &[usize],
+    ) -> Result<(NStep, usize, usize), SolveError> {
+        let paired_pieces = |cube: &NCube| -> Vec<usize> {
+            let state = self.read(cube);
+            let get = |k: usize| state[k];
+            (0..12).filter(|&e| self.paired(&get, e)).map(|e| piece_of(self.pair_of(&get, e, 0))).collect()
+        };
+        let before = paired_pieces(cube);
         let free: Vec<usize> = (0..12).filter(|e| !done.contains(e)).collect();
         // Meilleure arête libre : celle qui a déjà le plus d'ailes accordées.
         let best = |get: Get| free.iter().map(|&e| self.score(get, e)).max().unwrap_or(0);
@@ -393,10 +406,16 @@ impl Edges {
         if !done.iter().all(|&e| self.paired(&get, e)) {
             return Err(SolveError::Internal("arêtes : une arête déjà appariée a été défaite".into()));
         }
-        let colors = self.pair_of(&get, target, 0);
-        let label = format!("Arête {}", edge_name(piece_of(colors)));
+        let after = paired_pieces(cube);
+        let piece = after
+            .iter()
+            .copied()
+            .find(|p| !before.contains(p) && !named.contains(p))
+            .or_else(|| after.iter().copied().find(|p| !named.contains(p)))
+            .ok_or_else(|| SolveError::Internal("arêtes : aucune arête appariée à nommer".into()))?;
+        let label = format!("Arête {}", edge_name(piece));
         let algorithm = if names.is_empty() { "déjà en place".to_string() } else { names.join(" · ") };
-        Ok((NStep { label, algorithm, moves: simplify_n(&moves) }, target))
+        Ok((NStep { label, algorithm, moves: simplify_n(&moves) }, target, piece))
     }
 
     /// Les deux dernières arêtes, avec la parité des arêtes pour N impair.
@@ -527,10 +546,12 @@ pub(crate) fn solve_edges(cube: &mut NCube) -> Result<Vec<NStage>, SolveError> {
     let edges = Edges::new(n);
     let mut steps = Vec::new();
     let mut done = Vec::new();
+    let mut named = Vec::new();
     for _ in 0..PAIRED_ONE_BY_ONE {
-        let (step, place) = edges.pair_edge(cube, &done)?;
+        let (step, place, piece) = edges.pair_edge(cube, &done, &named)?;
         steps.push(step);
         done.push(place);
+        named.push(piece);
     }
     let first = NStage {
         name: "Appariement des arêtes".into(),
@@ -625,6 +646,37 @@ mod tests {
                 total_time / count,
                 total_moves / count as usize
             );
+        }
+    }
+
+    /// Chaque sous-étape d'appariement porte le nom d'une arête différente, et cette arête
+    /// est bien appariée une fois la sous-étape rejouée.
+    #[test]
+    fn pairing_labels_are_distinct_and_true() {
+        for n in [4, 5] {
+            let mut rng = Rng::new(700 + n as u64);
+            for _ in 0..20 {
+                let mut cube = scrambled(&mut rng, n);
+                solve_centers(&mut cube).unwrap();
+                let mut replay = cube.clone();
+                let stages = solve_edges(&mut cube).unwrap();
+                let mut seen: Vec<String> = Vec::new();
+                for step in &stages[0].steps {
+                    replay.apply_all(&step.moves);
+                    assert!(!seen.contains(&step.label), "n = {n} : {} répété", step.label);
+                    seen.push(step.label.clone());
+                    let name = step.label.strip_prefix("Arête ").unwrap();
+                    let piece = (0..12).find(|&p| edge_name(p) == name).unwrap();
+                    let mut slots: Vec<Vec<[Color; 2]>> = vec![Vec::new(); 12];
+                    for (e, pair) in wing_facelets_n(n) {
+                        slots[e].push(pair.map(|f| replay.get(f)));
+                    }
+                    let paired = slots.iter().any(|w| {
+                        w.iter().all(|p| *p == w[0]) && piece_of((w[0][0], w[0][1])) == piece
+                    });
+                    assert!(paired, "n = {n} : {} n'est pas appariée après sa sous-étape", step.label);
+                }
+            }
         }
     }
 
