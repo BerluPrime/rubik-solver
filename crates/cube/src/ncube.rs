@@ -10,6 +10,9 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use std::fmt;
+
+use crate::cubie::CubeError;
 use crate::facelet::Color;
 use crate::geometry::{face_normal, rotate90, IVec3};
 use crate::moves::Face;
@@ -70,6 +73,41 @@ pub fn in_layers(n: usize, m: NMove, pos: IVec3) -> bool {
     (m.outer as i32..=m.inner as i32).contains(&depth)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NCubeError {
+    BadLength(usize),
+    BadLetter(char),
+    WrongColorCount { color: Color, count: usize, expected: usize },
+    WrongCenters,
+    NotThree(usize),
+    Invalid(CubeError),
+}
+
+impl fmt::Display for NCubeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NCubeError::BadLength(len) => write!(
+                f,
+                "{len} facettes reçues : il en faut 6·N², avec N de {MIN_SIZE} à {MAX_SIZE} (24, 54, 96, 150, 216 ou 294)"
+            ),
+            NCubeError::BadLetter(c) => write!(f, "lettre de facette invalide '{c}' (attendu U R F D L B)"),
+            NCubeError::WrongColorCount { color, count, expected } => write!(
+                f,
+                "le {} apparaît {count} fois au lieu de {expected}",
+                color.name_fr()
+            ),
+            NCubeError::WrongCenters => write!(
+                f,
+                "centres impossibles : le jaune doit être opposé au blanc, le vert au bleu, le rouge à l'orange, dans le bon sens"
+            ),
+            NCubeError::NotThree(n) => write!(f, "opération réservée au 3×3 (cube {n}×{n})"),
+            NCubeError::Invalid(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for NCubeError {}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NCube {
     n: usize,
@@ -127,6 +165,24 @@ impl NCube {
     /// Chaque face est d'une seule couleur (quelle que soit l'orientation du cube).
     pub fn is_solved(&self) -> bool {
         self.facelets.chunks(self.n * self.n).all(|face| face.iter().all(|&c| c == face[0]))
+    }
+
+    /// Les facettes en lettres U R F D L B, dans l'ordre du patron.
+    pub fn to_letters(&self) -> String {
+        self.facelets.iter().map(|c| c.letter()).collect()
+    }
+
+    /// Lit 6·N² lettres (espaces ignorés, minuscules acceptées) ; N est déduit de la longueur.
+    pub fn from_letters(s: &str) -> Result<NCube, NCubeError> {
+        let letters: Vec<char> = s.chars().filter(|c| !c.is_whitespace()).collect();
+        let n = (MIN_SIZE..=MAX_SIZE)
+            .find(|&n| facelet_count(n) == letters.len())
+            .ok_or(NCubeError::BadLength(letters.len()))?;
+        let facelets = letters
+            .iter()
+            .map(|&ch| Color::from_letter(ch.to_ascii_uppercase()).ok_or(NCubeError::BadLetter(ch)))
+            .collect::<Result<_, _>>()?;
+        Ok(NCube { n, facelets })
     }
 
     /// Nombre de facettes de chaque couleur, indexé par `Color as usize`.
@@ -247,6 +303,22 @@ mod tests {
         assert!(!in_layers(4, NMove::slice(Face::R, 2, 1), [3, 0, 0]));
         assert!(in_layers(4, NMove::slice(Face::L, 2, 1), [-1, 3, 3]));
         assert!(!in_layers(4, NMove::slice(Face::L, 2, 1), [1, 3, 3]));
+    }
+
+    #[test]
+    fn letters_roundtrip() {
+        let c = scrambled(4);
+        assert_eq!(NCube::from_letters(&c.to_letters()), Ok(c));
+        assert!(NCube::solved(4).to_letters().starts_with(&"U".repeat(16)));
+        assert_eq!(NCube::from_letters(&NCube::solved(2).to_letters().to_lowercase()), Ok(NCube::solved(2)));
+    }
+
+    #[test]
+    fn letters_errors() {
+        assert_eq!(NCube::from_letters(&"U".repeat(53)), Err(NCubeError::BadLength(53)));
+        assert_eq!(NCube::from_letters(&"U".repeat(6)), Err(NCubeError::BadLength(6)));
+        let bad = format!("X{}", "U".repeat(53));
+        assert_eq!(NCube::from_letters(&bad), Err(NCubeError::BadLetter('X')));
     }
 
     #[test]
