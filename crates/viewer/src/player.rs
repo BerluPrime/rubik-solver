@@ -9,19 +9,60 @@ use crate::ui::{measure, text, wrap, ACCENT, BANNER_H, DIM, DONE, PANEL, TEXT};
 /// Pause automatique entre deux étapes pendant la lecture (secondes).
 const STAGE_PAUSE: f32 = 0.9;
 
-/// Nombre maximal de coups affichés d'une sous-étape dans le bandeau.
-const WINDOW_MOVES: usize = 20;
-
 /// Nom de l'étape que `nsolve` place en tête quand le cube n'est pas orienté.
+/// Lignes au plus pour le libellé et l'algorithme d'une sous-étape.
+const ALGORITHM_LINES: usize = 3;
+
 const ORIENT_STAGE: &str = "Orienter le cube";
 
-/// Fenêtre de `max` coups parmi `len`, contenant `cursor`, centrée autant que possible.
-pub fn move_window(len: usize, cursor: usize, max: usize) -> std::ops::Range<usize> {
-    if len <= max {
-        return 0..len;
+/// Plage de coups, contenant `cursor`, dont la largeur cumulée (`widths`, avance de chaque
+/// coup) tient dans `max_width` : on part du curseur et on s'étend des deux côtés.
+pub fn fit_window(widths: &[f32], cursor: usize, max_width: f32) -> std::ops::Range<usize> {
+    let (mut start, mut end) = (cursor, cursor + 1);
+    let mut used = widths[cursor];
+    loop {
+        let mut grew = false;
+        if end < widths.len() && used + widths[end] <= max_width {
+            used += widths[end];
+            end += 1;
+            grew = true;
+        }
+        if start > 0 && used + widths[start - 1] <= max_width {
+            start -= 1;
+            used += widths[start];
+            grew = true;
+        }
+        if !grew {
+            return start..end;
+        }
     }
-    let start = cursor.saturating_sub(max / 2).min(len - max);
-    start..start + max
+}
+
+/// Lignes de la sous-étape : libellé et algorithme, au plus `max_lines` lignes de `width`
+/// caractères ; « ... » en fin de dernière ligne si ça dépasse.
+pub fn step_lines(label: &str, algorithm: &str, width: usize, max_lines: usize) -> Vec<String> {
+    let mut lines = wrap(&format!("{label}   [{algorithm}]"), width);
+    if lines.len() > max_lines {
+        lines.truncate(max_lines);
+        let last = lines.last_mut().unwrap();
+        while !last.is_empty() && last.chars().count() + 4 > width {
+            match last.rfind(' ') {
+                Some(i) => last.truncate(i),
+                None => last.clear(),
+            }
+        }
+        last.push_str(" ...");
+    }
+    lines
+}
+
+/// Sous-titre de l'en-tête : la méthode dépend de la taille.
+pub fn method_title(n: usize) -> &'static str {
+    if n >= 4 {
+        "Méthode par réduction"
+    } else {
+        "Méthode couche par couche"
+    }
 }
 
 /// Un coup de la solution, avec l'étape et la sous-étape auxquelles il appartient.
@@ -280,7 +321,7 @@ impl Player {
         let mut y = 38.0;
         text("RUBIK'S CUBE SOLVER", x, y, 28.0, TEXT);
         y += 22.0;
-        text("Methode couche par couche", x, y, 18.0, DIM);
+        text(method_title(self.start.n()), x, y, 18.0, DIM);
 
         y += 34.0;
         text("Melange :", x, y, 18.0, DIM);
@@ -324,7 +365,7 @@ impl Player {
     }
 
     fn draw_bottom_panel(&self) {
-        let h = 150.0;
+        let h = 190.0;
         let x0 = 380.0;
         let y0 = screen_height() - h;
         let w = screen_width() - x0;
@@ -354,25 +395,28 @@ impl Player {
         let title = format!("Etape {}/{} - {}", entry.stage + self.first_number, last, stage.name);
         text(&title, x, y0 + 34.0, 28.0, ACCENT);
         text(&stage.goal, x, y0 + 58.0, 18.0, DIM);
-        text(&format!("{}   [{}]", step.label, step.algorithm), x, y0 + 86.0, 20.0, TEXT);
+        let chars = (((w - 48.0) / 11.0) as usize).max(20);
+        for (i, line) in step_lines(&step.label, &step.algorithm, chars, ALGORITHM_LINES).iter().enumerate() {
+            text(line, x, y0 + 86.0 + 20.0 * i as f32, 20.0, TEXT);
+        }
 
-        // Coups de la sous-étape (fenêtre glissante), le coup courant en surbrillance
+        // Coups de la sous-étape : fenêtre en pixels autour du coup courant.
         let n = self.start.n();
         let size = 30.0;
+        let gap = 18.0;
+        let cy = y0 + 170.0;
+        let names: Vec<String> = step.moves.iter().map(|m| m.notation(n)).collect();
+        let widths: Vec<f32> = names.iter().map(|s| measure(s, size) + gap).collect();
+        let dots = measure("...", size) + gap;
+        let room = screen_width() - 60.0 - x;
+        let window = fit_window(&widths, entry.index, room - 2.0 * dots);
         let mut cx = x;
-        let cy = y0 + 128.0;
-        let window = move_window(step.moves.len(), entry.index, WINDOW_MOVES);
         if window.start > 0 {
             text("...", cx, cy, size, DIM);
-            cx += measure("...", size) + 18.0;
+            cx += dots;
         }
         for k in window.clone() {
-            let s = step.moves[k].notation(n);
-            let tw = measure(&s, size);
-            if cx + tw > screen_width() - 60.0 {
-                text("...", cx, cy, size, DIM);
-                break;
-            }
+            let tw = widths[k] - gap;
             let color = if k == entry.index {
                 draw_rectangle(cx - 6.0, cy - 26.0, tw + 12.0, 34.0, ACCENT);
                 Color::new(0.1, 0.1, 0.1, 1.0)
@@ -381,11 +425,11 @@ impl Player {
             } else {
                 TEXT
             };
-            text(&s, cx, cy, size, color);
-            cx += tw + 18.0;
-            if k + 1 == window.end && window.end < step.moves.len() {
-                text("...", cx, cy, size, DIM);
-            }
+            text(&names[k], cx, cy, size, color);
+            cx += widths[k];
+        }
+        if window.end < step.moves.len() {
+            text("...", cx, cy, size, DIM);
         }
     }
 
@@ -428,11 +472,45 @@ mod tests {
     }
 
     #[test]
-    fn move_window_contains_cursor() {
-        assert_eq!(move_window(5, 2, 10), 0..5);
-        assert_eq!(move_window(300, 0, 20), 0..20);
-        assert_eq!(move_window(300, 150, 20), 140..160);
-        assert_eq!(move_window(300, 299, 20), 280..300);
+    fn fit_window_keeps_cursor_and_width() {
+        let widths = [40.0, 40.0, 97.0, 40.0, 40.0, 40.0, 97.0, 40.0];
+        for cursor in 0..widths.len() {
+            for max in [100.0, 150.0, 300.0, 1000.0] {
+                let r = fit_window(&widths, cursor, max);
+                assert!(r.contains(&cursor), "curseur {cursor}, max {max}");
+                let sum: f32 = widths[r.clone()].iter().sum();
+                assert!(r.len() == 1 || sum <= max, "curseur {cursor}, max {max} : {r:?} = {sum}");
+            }
+        }
+        // Tout tient.
+        assert_eq!(fit_window(&widths, 3, 1000.0), 0..8);
+        // Curseur en fin de liste : la fenêtre s'étend vers la gauche.
+        let r = fit_window(&widths, 7, 140.0);
+        assert_eq!(r.end, 8);
+        assert!(r.start < 7);
+        // Un coup plus large que le maximum reste affiché seul.
+        assert_eq!(fit_window(&[300.0, 20.0], 0, 100.0), 0..1);
+        // Un coup large entre petits : il est visible.
+        assert!(fit_window(&widths, 2, 120.0).contains(&2));
+    }
+
+    #[test]
+    fn step_lines_bounded() {
+        let alg = "2-3Rw2 U2 3Rw' ".repeat(60);
+        let lines = step_lines("Parité OLL", &alg, 60, 3);
+        assert_eq!(lines.len(), 3);
+        assert!(lines.iter().all(|l| l.len() <= 60), "{lines:?}");
+        assert!(lines[2].ends_with("..."));
+        let short = step_lines("Arête UF", "R U R'", 60, 3);
+        assert_eq!(short, vec!["Arête UF [R U R']".to_string()]);
+    }
+
+    #[test]
+    fn method_title_depends_on_size() {
+        assert_eq!(method_title(2), "Méthode couche par couche");
+        assert_eq!(method_title(3), "Méthode couche par couche");
+        assert_eq!(method_title(4), "Méthode par réduction");
+        assert_eq!(method_title(7), "Méthode par réduction");
     }
 
     #[test]
