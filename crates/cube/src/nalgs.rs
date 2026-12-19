@@ -5,6 +5,7 @@
 //! chacun sur un cube résolu, facette par facette (couleurs, pas identité des pièces ;
 //! permutation exacte pour le commutateur de centres).
 
+use crate::moves::Face;
 use crate::nmove::{parse_nmoves, NMove};
 
 /// Lit un algorithme écrit pour un cube `n`×`n` ; une erreur est un bogue du gabarit.
@@ -56,6 +57,18 @@ pub(crate) fn l2e(n: usize) -> Vec<NMove> {
     alg(n, &format!("{d} R F' U R' F {d}'"))
 }
 
+/// Variante de [`l2e`] dont la tranche `Dw` couvre les couches `outer..=inner` côté D
+/// (`outer` = 1 : tranche large ; `outer` ≥ 2 : tranche intérieure). `l2e_layers(n, 1, n / 2)`
+/// est exactement [`l2e`].
+pub(crate) fn l2e_layers(n: usize, outer: usize, inner: usize) -> Vec<NMove> {
+    debug_assert!(n >= 4 && 1 <= outer && outer <= inner && inner < n, "couches {outer}..={inner} (n = {n})");
+    let d = NMove::new(Face::D, outer as u8, inner as u8, 1);
+    let mut out = vec![d];
+    out.extend(alg(n, "R F' U R' F"));
+    out.push(d.inverse());
+    out
+}
+
 /// Parité des arêtes (N impair ≥ 5) : échange les deux ailes de l'orbite `k` de UF (celles
 /// des couches `k` depuis L et depuis R, 2 ≤ k ≤ (N-1)/2), ce qui les montre retournées.
 ///
@@ -64,6 +77,14 @@ pub(crate) fn l2e(n: usize) -> Vec<NMove> {
 pub(crate) fn edge_parity_odd(n: usize, k: usize) -> Vec<NMove> {
     debug_assert!(n >= 5 && n % 2 == 1, "parité des arêtes : cube impair ≥ 5 (n = {n})");
     debug_assert!((2..=(n - 1) / 2).contains(&k), "orbite {k} hors de 2..={}", (n - 1) / 2);
+    wing_swap(n, k)
+}
+
+/// Échange les deux ailes de l'orbite `k` de UF (celles des couches `k` depuis L et depuis R,
+/// 2 ≤ k, 2k ≤ N), toute taille N ≥ 4 : même algorithme que [`edge_parity_odd`], dont c'est la
+/// version sans restriction de parité de N.
+pub(crate) fn wing_swap(n: usize, k: usize) -> Vec<NMove> {
+    debug_assert!(n >= 4 && (2..=n / 2).contains(&k), "orbite {k} hors de 2..={} (n = {n})", n / 2);
     hardwick_parity(n, &format!("{k}R"), &format!("{k}L"))
 }
 
@@ -206,6 +227,19 @@ mod tests {
     }
 
     #[test]
+    fn wing_swap_swaps_one_orbit_any_size() {
+        for n in 4..=7 {
+            for k in 2..=n / 2 {
+                let uf = wings(n, UF);
+                // Aile à la couche k depuis L (indice k-2) et depuis R (indice n-1-k).
+                let swaps: Vec<_> = [uf[k - 2], uf[n - 1 - k]].iter().map(|&[u, f]| (u, f)).collect();
+                let name = format!("échange d'ailes, orbite {k}");
+                assert_effect(&name, n, &applied(n, &wing_swap(n, k)), &swaps);
+            }
+        }
+    }
+
+    #[test]
     fn center_comm_is_3_cycle() {
         for n in 4..=7 {
             for k in 2..n {
@@ -235,6 +269,27 @@ mod tests {
                 for alg in &inserts {
                     assert_eq!(alg.len(), 3);
                     assert_eq!(alg[2], alg[0].inverse(), "conjugué par la tranche");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn l2e_layers_generalises_l2e() {
+        for n in 4..=7 {
+            assert_eq!(l2e_layers(n, 1, n / 2), l2e(n), "n = {n}");
+            for (a, b) in [(1, 1), (2, 2), (2, n - 1), (1, n - 1)] {
+                let alg = l2e_layers(n, a, b);
+                assert_eq!(alg.len(), 7);
+                assert_eq!(alg[6], alg[0].inverse());
+                // Les centres reviennent : la tranche est défaite et le milieu n'a que des tours de face.
+                let perm = net_perm(n, &alg);
+                for i in (0..6 * n * n).filter(|&i| is_center(n, i)) {
+                    assert!(
+                        perm[i] / (n * n) == i / (n * n) && is_center(n, perm[i]),
+                        "n = {n}, couches {a}..{b} : le centre {i} part en {}",
+                        perm[i]
+                    );
                 }
             }
         }

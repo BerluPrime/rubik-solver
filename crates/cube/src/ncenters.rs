@@ -110,7 +110,7 @@ fn nearest(n: usize, m: NMove) -> NMove {
 /// Les 24 rotations du cube, chacune vue comme le renommage des faces qu'elle induit
 /// (`g[f.index()]` : où va la face `f`). Une rotation garde le sens des quarts de tour :
 /// renommer les faces d'un algorithme donne le même algorithme joué sur d'autres faces.
-fn rotations() -> Vec<[Face; 6]> {
+pub(crate) fn rotations() -> Vec<[Face; 6]> {
     use Face::*;
     let cycle = |pairs: [(Face, Face); 4]| {
         let mut g = Face::ALL;

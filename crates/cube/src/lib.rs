@@ -17,6 +17,9 @@ mod nalgs;
 #[allow(dead_code)]
 mod ncenters;
 pub mod ncube;
+// Consommé par `nsolve` pour N ≥ 4 (à venir) : d'ici là, seulement par ses tests.
+#[allow(dead_code)]
+mod nedges;
 pub mod nmove;
 pub mod nsearch;
 pub mod nsolve;
