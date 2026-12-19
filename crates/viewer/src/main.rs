@@ -5,6 +5,7 @@ mod play;
 mod pick;
 mod player;
 mod render;
+mod setup;
 mod shell;
 mod ui;
 

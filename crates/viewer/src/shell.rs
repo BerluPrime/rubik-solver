@@ -1,7 +1,10 @@
 //! Les trois modes du visualiseur (Setup, Manipulation, Résolution) et ce qu'ils
 //! partagent : le cube, la caméra et les messages.
 
-use cube::{format_moves, format_nmoves, random_nscramble, random_scramble, CubieCube, Face, NCube, NMove, Rng};
+use cube::{
+    format_moves, format_nmoves, random_nscramble, random_scramble, Color as CubeColor, CubieCube, Face, NCube,
+    NMove, Rng, MAX_SIZE, MIN_SIZE,
+};
 use macroquad::prelude::*;
 
 use cube::ncube::{facelet_geometry_n, turn_from_drag};
@@ -11,7 +14,8 @@ use crate::pick::{choose_axis, facelet_center, in_plane_axes, mouse_ray, pick_fa
 use crate::play::{prefixed_move, typed_digit, KeyPrefix, PlayState};
 use crate::player::Player;
 use crate::render::{draw_rubik, to_vec3, world_scale, Orbit};
-use crate::ui::{draw_mode_banner, text, wrap, ACCENT, DIM, ERROR, PANEL, SIDE_W, TEXT};
+use crate::setup::{size_button, size_button_at, swatch, swatch_at, SetupState, SIZE_W, SIZE_Y, SWATCH_W, SWATCH_Y};
+use crate::ui::{draw_mode_banner, measure, text, wrap, ACCENT, DIM, DONE, ERROR, PANEL, SIDE_W, TEXT};
 
 /// Durée d'affichage d'un message (secondes).
 const MESSAGE_SECS: f32 = 4.0;
@@ -37,6 +41,11 @@ pub struct Shell {
     cube: NCube,
     animator: Animator,
     play: PlayState,
+    setup: SetupState,
+    /// Point de départ d'un clic en Setup (un clic = moins de DRAG_PX de déplacement).
+    click_start: Option<Vec2>,
+    /// Changement de taille en attente de confirmation (taille, secondes restantes).
+    pending_size: Option<(usize, f32)>,
     /// Le lecteur, en mode Résolution.
     player: Option<Player>,
     orbit: Orbit,
@@ -52,6 +61,9 @@ impl Shell {
             cube,
             animator: Animator::new(),
             play: PlayState::default(),
+            setup: SetupState::new(),
+            click_start: None,
+            pending_size: None,
             player: None,
             orbit: Orbit::default(),
             last_mouse: None,
@@ -100,6 +112,12 @@ impl Shell {
                 self.message = None;
             }
         }
+        if let Some((_, t)) = &mut self.pending_size {
+            *t -= dt;
+            if *t <= 0.0 {
+                self.pending_size = None;
+            }
+        }
         // Caractères réellement tapés (indépendants de la disposition du clavier)
         let typed: Vec<char> = std::iter::from_fn(get_char_pressed).collect();
 
@@ -119,6 +137,7 @@ impl Shell {
         match self.mode {
             Mode::Play => {
                 self.animator.finish_all(&mut self.cube);
+                self.setup.reset();
                 self.mode = Mode::Setup;
             }
             Mode::Setup => self.confirm_setup(),
@@ -175,9 +194,23 @@ impl Shell {
             }
         }
 
+        if self.mode == Mode::Setup {
+            if is_mouse_button_pressed(MouseButton::Left) {
+                self.click_start = Some(mouse);
+            }
+            if is_mouse_button_released(MouseButton::Left) {
+                if let Some(start) = self.click_start.take() {
+                    if (mouse - start).length() < DRAG_PX {
+                        self.setup_click(mouse);
+                    }
+                }
+            }
+        }
+
         let orbiting = is_mouse_button_down(MouseButton::Right)
             || (is_mouse_button_down(MouseButton::Left) && self.gesture.is_none());
-        if orbiting {
+        // Un appui commencé sur le panneau ne fait pas tourner la vue.
+        if orbiting && (self.last_mouse.is_some() || mouse.x >= SIDE_W) {
             if let Some(last) = self.last_mouse {
                 let d = mouse - last;
                 self.orbit.yaw -= d.x * 0.008;
@@ -261,10 +294,70 @@ impl Shell {
         self.animator.update(dt, &mut self.cube);
     }
 
-    fn update_setup(&mut self, _typed: &[char]) {}
+    fn update_setup(&mut self, typed: &[char]) {
+        let n = self.cube.n();
+        for &c in typed {
+            match c {
+                '+' | '=' => self.request_size(n + 1),
+                '-' => self.request_size(n - 1),
+                _ => {
+                    if let Some(d @ 1..=6) = typed_digit(c) {
+                        self.setup.brush = CubeColor::ALL[d as usize - 1];
+                    }
+                }
+            }
+        }
+        if is_key_pressed(KeyCode::Backspace) {
+            self.setup.undo(&mut self.cube);
+        }
+        if is_key_pressed(KeyCode::Delete) {
+            self.cube = NCube::solved(self.cube.n());
+            self.setup.reset();
+        }
+        if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
+            self.confirm_setup();
+        }
+    }
 
+    fn setup_click(&mut self, mouse: Vec2) {
+        if let Some(k) = size_button_at(mouse) {
+            self.request_size(k);
+        } else if let Some(c) = swatch_at(mouse) {
+            self.setup.brush = c;
+        } else if let Some(i) = self.facelet_under(mouse) {
+            self.setup.paint(&mut self.cube, i);
+        }
+    }
+
+    /// Nouvelle taille (cube résolu). Si le cube actuel n'est pas résolu, il faut
+    /// demander deux fois : la peinture serait perdue (et `-` est le 6 d'un AZERTY).
+    fn request_size(&mut self, k: usize) {
+        let n = self.cube.n();
+        if !(MIN_SIZE..=MAX_SIZE).contains(&k) || k == n {
+            return;
+        }
+        let confirmed = self.pending_size.is_some_and(|(p, _)| p == k);
+        if self.cube != NCube::solved(n) && !confirmed {
+            self.pending_size = Some((k, MESSAGE_SECS));
+            self.say(format!("Encore une fois pour passer en {k}x{k} : la peinture sera effacee"));
+            return;
+        }
+        self.pending_size = None;
+        self.message = None;
+        self.cube = NCube::solved(k);
+        self.setup.reset();
+    }
+
+    /// Valide l'état peint : erreur affichée, ou passage en Manipulation.
     fn confirm_setup(&mut self) {
-        self.enter_play();
+        match self.cube.validate() {
+            Err(e) => self.say(e.to_string()),
+            Ok(()) => {
+                println!("-f {}", self.cube.to_letters());
+                self.enter_play();
+                self.inform("Etat valide (chaine -f affichee dans le terminal)");
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -337,8 +430,58 @@ impl Shell {
 
     fn draw_setup_panel(&self) {
         let n = self.cube.n();
-        text("SETUP", 18.0, 38.0, 28.0, TEXT);
-        text(&format!("Cube {n}x{n}"), 18.0, 60.0, 18.0, DIM);
+        let x = 18.0;
+        text("SETUP", x, 38.0, 28.0, TEXT);
+        text(&format!("Cube {n}x{n} : peindre les facettes"), x, 60.0, 18.0, DIM);
+
+        text("Taille :", x, SIZE_Y - 10.0, 18.0, DIM);
+        for k in MIN_SIZE..=MAX_SIZE {
+            let p = size_button(k);
+            let current = k == n;
+            let bg = if current { ACCENT } else { Color::new(1.0, 1.0, 1.0, 0.08) };
+            draw_rectangle(p.x, p.y, SIZE_W, 36.0, bg);
+            let label = k.to_string();
+            let fg = if current { Color::new(0.1, 0.1, 0.1, 1.0) } else { TEXT };
+            text(&label, p.x + (SIZE_W - measure(&label, 24.0)) / 2.0, p.y + 26.0, 24.0, fg);
+        }
+
+        text("Couleur :", x, SWATCH_Y - 10.0, 18.0, DIM);
+        for (k, &c) in CubeColor::ALL.iter().enumerate() {
+            let p = swatch(k);
+            if c == self.setup.brush {
+                draw_rectangle(p.x - 4.0, p.y - 4.0, SWATCH_W + 8.0, SWATCH_W + 8.0, WHITE);
+            }
+            let (r, g, b) = c.rgb();
+            draw_rectangle(p.x, p.y, SWATCH_W, SWATCH_W, Color::from_rgba(r, g, b, 255));
+            text(&(k + 1).to_string(), p.x + 20.0, p.y + SWATCH_W + 22.0, 18.0, DIM);
+        }
+
+        let mut y = SWATCH_Y + SWATCH_W + 70.0;
+        text("Facettes par couleur :", x, y, 18.0, DIM);
+        let counts = self.cube.color_counts();
+        let expected = n * n;
+        for c in CubeColor::ALL {
+            y += 24.0;
+            let count = counts[c as usize];
+            let color = if count == expected { DONE } else { ERROR };
+            text(c.name_fr(), x + 16.0, y, 18.0, TEXT);
+            text(&format!("{count} / {expected}"), x + 160.0, y, 18.0, color);
+        }
+
+        let help = [
+            "Clic sur le cube  peindre",
+            "1..6 ou clic  choisir la couleur",
+            "+ -  taille du cube",
+            "Retour arriere  annuler",
+            "Suppr  cube resolu",
+            "Glisser  tourner la vue",
+            "Entree ou Tab  valider",
+        ];
+        let mut hy = screen_height() - 22.0 * help.len() as f32 - 10.0;
+        for line in help {
+            text(line, x, hy, 17.0, DIM);
+            hy += 22.0;
+        }
     }
 
     fn draw_message(&self) {
