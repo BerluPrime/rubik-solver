@@ -3,6 +3,10 @@
 Résout un Rubik's Cube 3x3 avec la **méthode débutant (couche par couche)** et
 montre la résolution **étape par étape** : dans le terminal, ou en **3D animée**.
 
+Le visualiseur accepte aussi des cubes de **2×2 à 7×7** : on peut les peindre
+facette par facette et les manipuler au clavier ou à la souris. (La résolution des
+tailles autres que 3×3 est le prochain chantier.)
+
 ```
 cargo run --release -p rubik-viewer        # visualiseur 3D
 cargo run --release -p rubik-cli           # solveur en ligne de commande
@@ -18,11 +22,21 @@ crates/
 │   ├── cubie.rs     modèle par pièces : permutation + orientation (Kociemba)
 │   ├── facelet.rs   modèle par autocollants (54), conversion, validation
 │   ├── geometry.rs  position 3D de chaque autocollant, rotations des couches
+│   ├── ncube.rs     cube N×N (2 à 7) par facettes, mouvements de couches
+│   ├── nmove.rs     notation N×N (2R, Rw, 3Rw, x y z), mélanges N×N
+│   ├── nvalidate.rs validation d'un cube peint, orientation standard, pont 3×3
 │   ├── scramble.rs  mélanges aléatoires reproductibles (graine)
 │   ├── search.rs    IDDFS sur un alphabet d'algorithmes
 │   └── solver.rs    les 7 étapes
 ├── cli/      binaire `rubik` : solution détaillée dans le terminal
 └── viewer/   binaire `rubik-viewer` : rendu 3D animé (macroquad)
+    ├── shell.rs     les trois modes : Setup, Manipulation, Résolution
+    ├── setup.rs     peinture des facettes
+    ├── play.rs      manipulation au clavier
+    ├── pick.rs      souris → facette visée, direction d'un glissement
+    ├── anim.rs      file d'attente des mouvements animés
+    ├── player.rs    lecture de la solution étape par étape
+    └── render.rs    dessin du cube N×N
 ```
 
 ## Les 7 étapes
@@ -65,7 +79,44 @@ Un cube impossible (coin tourné, arête retournée, deux pièces échangées) e
 
 ## Visualiseur 3D
 
-Accepte les mêmes options `--seed`, `-s` et `-f`.
+```bash
+rubik-viewer                      # 3x3 mélangé, mode Résolution
+rubik-viewer --size 5             # 5x5 résolu, mode Setup (pour le peindre)
+rubik-viewer -s "R 2R 3Rw x" --size 6
+rubik-viewer -f <6·N² lettres>    # N déduit de la longueur (24, 54, 96, 150, 216 ou 294)
+```
+
+Accepte aussi `--seed`. Un 3×3 s'ouvre en Résolution, les autres tailles en
+Manipulation. Trois modes, `Tab` pour passer de l'un à l'autre :
+
+**Setup** — peindre le cube.
+
+| Action | Effet |
+|---|---|
+| clic sur une facette | la peindre avec la couleur choisie |
+| `1`…`6` ou clic sur la palette | choisir la couleur (jaune, orange, vert, blanc, rouge, bleu) |
+| `+` / `-` ou boutons 2…7 | changer la taille (deux appuis si le cube est déjà peint) |
+| `Retour arrière` / `Suppr` | annuler / revenir au cube résolu |
+| `Entrée` ou `Tab` | valider : compte des couleurs, centres, et pour le 3×3 validité complète. L'état est imprimé dans le terminal sous forme `-f …` |
+
+**Manipulation** — tourner les couches.
+
+| Action | Effet |
+|---|---|
+| glisser sur le cube | tourne la couche sous le doigt, dans le sens du geste |
+| `u r f d l b` | quart de tour horaire (majuscule = sens inverse) |
+| `2`…`7` puis une lettre | une couche intérieure (`2R`) |
+| `w` puis une lettre (`3 w r` = `3Rw`) | plusieurs couches |
+| `x y z` | tout le cube |
+| `Retour arrière` / `m` | annuler / mélanger |
+| `Entrée` | résoudre depuis l'état courant (3×3) |
+
+Les lettres et chiffres sont lus tels qu'ils sont tapés : un clavier AZERTY
+fonctionne sans `Maj` (`é` = 2, `"` = 3…).
+
+**Résolution** — lecture étape par étape. Si le cube n'est pas tenu jaune en haut
+et vert devant (après des rotations ou une peinture « tournée »), une **étape 0**
+anime d'abord la rotation du cube entier.
 
 | Touche | Action |
 |---|---|
@@ -76,9 +127,10 @@ Accepte les mêmes options `--seed`, `-s` et `-f`.
 | `+` / `-` | vitesse |
 | `M` | nouveau mélange |
 | `H` | afficher / masquer l'aide |
-| souris | glisser pour tourner, molette pour zoomer |
 
-Le panneau de gauche liste les 7 étapes avec leur nombre de coups et les
+Partout : glisser hors du cube (ou clic droit) pour tourner la vue, molette pour zoomer.
+
+Le panneau de gauche liste les étapes avec leur nombre de coups et les
 sous-étapes de l'étape en cours. Le bandeau du bas montre l'algorithme utilisé et
 met en surbrillance le coup joué.
 
@@ -88,11 +140,14 @@ met en surbrillance le coup joué.
 - conversion pièces ↔ facettes aller-retour, détection des cubes impossibles ;
 - **géométrie 3D ↔ tables de mouvements** : faire tourner les autocollants en 3D
   donne exactement les couleurs calculées par le modèle (l'animation est donc fidèle) ;
+- cube N×N : le modèle par facettes redonne le modèle 3×3 sur tous les mouvements,
+  chaque mouvement de 2×2 à 7×7 est d'ordre 4, notation aller-retour, validation
+  (comptage, centres miroir, cubes 3×3 impossibles), gestes de souris ;
 - 60 mélanges aléatoires et le superflip : chaque étape atteint bien son objectif
   et le cube finit résolu.
 
 ## Pistes
 
 - Méthode CFOP (F2L, OLL, PLL) ou solveur optimal (Kociemba, deux phases) en mode « expert »
-- Saisie de l'état du cube à la souris dans le visualiseur
+- Solveur N×N par réduction (centres, appariement des arêtes, parités, puis 3×3)
 - Export web (macroquad compile vers WebAssembly)
