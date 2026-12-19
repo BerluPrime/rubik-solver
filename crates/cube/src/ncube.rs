@@ -8,7 +8,7 @@
 //! le double des coordonnées de [`crate::geometry::facelet_geometry`].
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use std::fmt;
 
@@ -71,6 +71,31 @@ pub fn in_layers(n: usize, m: NMove, pos: IVec3) -> bool {
     let (axis, sign) = axis_and_sign(m.face);
     let depth = (n as i32 - 1 - sign * pos[axis]) / 2 + 1;
     (m.outer as i32..=m.inner as i32).contains(&depth)
+}
+
+/// Permutation d'un mouvement : `perm[i]` est l'index d'arrivée de la facette `i`.
+/// Calculée une fois par (taille, mouvement) puis conservée (fuite volontaire :
+/// le nombre de mouvements distincts est borné).
+pub fn move_perm(n: usize, m: NMove) -> &'static [u16] {
+    static CACHE: OnceLock<Mutex<HashMap<(usize, NMove), &'static [u16]>>> = OnceLock::new();
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
+    *cache.entry((n, m)).or_insert_with(|| {
+        let (axis, sign) = axis_and_sign(m.face);
+        let perm: Vec<u16> = (0..facelet_count(n))
+            .map(|i| {
+                let (mut p, mut nrm) = facelet_geometry_n(n, i);
+                if in_layers(n, m, p) {
+                    // Un quart horaire vu depuis la face = -90° autour de sa normale sortante.
+                    for _ in 0..m.turns % 4 {
+                        p = rotate90(p, axis, -sign);
+                        nrm = rotate90(nrm, axis, -sign);
+                    }
+                }
+                facelet_index(n, p, nrm) as u16
+            })
+            .collect();
+        Box::leak(perm.into_boxed_slice())
+    })
 }
 
 /// Mouvement d'un quart de tour qui emmène la facette `facelet` dans la direction `dir`
@@ -161,6 +186,19 @@ impl NCube {
     }
 
     pub fn apply(&mut self, m: NMove) {
+        if m.turns % 4 == 0 {
+            return;
+        }
+        let perm = move_perm(self.n, m);
+        let old = self.facelets.clone();
+        for (i, &color) in old.iter().enumerate() {
+            self.facelets[perm[i] as usize] = color;
+        }
+    }
+
+    /// Ancienne application, directement par la géométrie (référence pour les tests).
+    #[cfg(test)]
+    fn apply_geometric(&mut self, m: NMove) {
         let n = self.n;
         let (axis, sign) = axis_and_sign(m.face);
         let old = self.facelets.clone();
@@ -169,7 +207,6 @@ impl NCube {
             if !in_layers(n, m, p) {
                 continue;
             }
-            // Un quart horaire vu depuis la face = -90° autour de sa normale sortante.
             for _ in 0..m.turns % 4 {
                 p = rotate90(p, axis, -sign);
                 nrm = rotate90(nrm, axis, -sign);
@@ -224,6 +261,37 @@ mod tests {
     use crate::facelet::to_facelets;
     use crate::geometry::facelet_geometry;
     use crate::moves::{parse_moves, Move};
+
+    #[test]
+    fn cached_apply_matches_geometry() {
+        for n in MIN_SIZE..=MAX_SIZE {
+            let mut moves = vec![
+                NMove::face_turn(Face::R, 1),
+                NMove::face_turn(Face::U, 3),
+                NMove::slice(Face::F, 2, 2),
+                NMove::wide(Face::L, 2, 1),
+                NMove::rotation(Face::U, n, 1),
+                NMove::rotation(Face::B, n, 3),
+            ];
+            if n >= 4 {
+                moves.push(NMove::slice(Face::R, 2, 3));
+                moves.push(NMove::new(Face::D, 2, n as u8 - 1, 1));
+            }
+            // Cube non trivial : chaque facette distincte grâce à un brouillage préalable.
+            let mut base = NCube::solved(n);
+            for m in &moves {
+                base.apply_geometric(*m);
+                base.apply_geometric(NMove::face_turn(Face::F, 1));
+            }
+            for &m in &moves {
+                let mut a = base.clone();
+                let mut b = base.clone();
+                a.apply(m);
+                b.apply_geometric(m);
+                assert_eq!(a, b, "n {n}, {m:?}");
+            }
+        }
+    }
 
     #[test]
     fn geometry_n3_is_doubled_3x3() {

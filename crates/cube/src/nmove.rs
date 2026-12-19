@@ -84,6 +84,28 @@ impl NMove {
     }
 }
 
+/// Fusionne les coups consécutifs de mêmes couches (face, outer, inner) et retire ceux
+/// qui s'annulent : `2R 2R 2R'` devient `2R`.
+pub fn simplify_n(ms: &[NMove]) -> Vec<NMove> {
+    let mut out: Vec<NMove> = Vec::new();
+    for &m in ms {
+        match out.last_mut() {
+            Some(last) if (last.face, last.outer, last.inner) == (m.face, m.outer, m.inner) => {
+                last.turns = (last.turns + m.turns) % 4;
+                if last.turns == 0 {
+                    out.pop();
+                }
+            }
+            _ => {
+                if m.turns % 4 != 0 {
+                    out.push(m);
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn format_nmoves(n: usize, ms: &[NMove]) -> String {
     ms.iter().map(|m| m.notation(n)).collect::<Vec<_>>().join(" ")
 }
@@ -203,6 +225,18 @@ pub fn random_nscramble(rng: &mut Rng, n: usize) -> Vec<NMove> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn simplify_merges_same_layers() {
+        let m = |d, t| NMove::slice(Face::R, d, t);
+        assert_eq!(simplify_n(&[m(2, 1), m(2, 1), m(2, 3)]), vec![m(2, 1)]);
+        assert_eq!(simplify_n(&[m(2, 1), m(2, 3)]), vec![]);
+        let mixed = [NMove::face_turn(Face::R, 1), m(2, 1)];
+        assert_eq!(simplify_n(&mixed), mixed.to_vec());
+        // Après une annulation, les voisins se rejoignent.
+        let u = NMove::face_turn(Face::U, 1);
+        assert_eq!(simplify_n(&[u, m(2, 1), m(2, 3), u]), vec![NMove::face_turn(Face::U, 2)]);
+    }
+
     use super::*;
     use crate::ncube::{NCube, MAX_SIZE, MIN_SIZE};
 
