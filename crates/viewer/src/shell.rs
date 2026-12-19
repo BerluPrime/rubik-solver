@@ -11,7 +11,7 @@ use cube::ncube::{facelet_geometry_n, turn_from_drag};
 
 use crate::anim::Animator;
 use crate::pick::{choose_axis, facelet_center, in_plane_axes, mouse_ray, pick_facelet, project, DRAG_PX};
-use crate::play::{prefixed_move, typed_digit, KeyPrefix, PlayState};
+use crate::play::{prefixed_move, prime_last, typed_digit, KeyPrefix, PlayState};
 use crate::player::Player;
 use crate::render::{draw_rubik, to_vec3, world_scale, Orbit};
 use crate::setup::{size_button, size_button_at, swatch, swatch_at, SetupState, SIZE_W, SIZE_Y, SWATCH_W, SWATCH_Y};
@@ -250,6 +250,15 @@ impl Shell {
     fn update_play(&mut self, dt: f32, typed: &[char]) {
         let n = self.cube.n();
         for &c in typed {
+            // `'` comme en notation : le dernier coup devient son inverse.
+            // (Sur AZERTY c'est aussi la touche 4 : le préfixe 4 demande alors Maj.)
+            if matches!(c, '\'' | '’') {
+                if let Some(fix) = prime_last(&mut self.play.history) {
+                    self.animator.push(fix);
+                }
+                self.play.prefix = KeyPrefix::default();
+                continue;
+            }
             if let Some(d) = typed_digit(c) {
                 self.play.prefix.depth = Some(d);
                 continue;
@@ -411,7 +420,7 @@ impl Shell {
         }
 
         let help = [
-            "u r f d l b  tourner (Maj = inverse)",
+            "u r f d l b  tourner (Maj ou ' = inverse)",
             "2..7 puis lettre  couche (2R)",
             "w puis lettre  couches larges (Rw)",
             "x y z  tourner tout le cube",
@@ -487,8 +496,14 @@ impl Shell {
     fn draw_message(&self) {
         let Some((msg, _, color)) = &self.message else { return };
         let x = SIDE_W + 24.0;
-        let y = screen_height() - 190.0;
-        draw_rectangle(x - 12.0, y - 26.0, screen_width() - x - 12.0, 38.0, PANEL);
-        text(msg, x, y, 22.0, *color);
+        // Police à chasse fixe : environ 12 px par caractère à cette taille.
+        let per_line = ((screen_width() - x - 24.0) / 12.0).max(20.0) as usize;
+        let lines = wrap(msg, per_line);
+        let h = 28.0 * lines.len() as f32 + 10.0;
+        let top = screen_height() - 160.0 - h;
+        draw_rectangle(x - 12.0, top, screen_width() - x - 12.0, h, PANEL);
+        for (k, line) in lines.iter().enumerate() {
+            text(line, x, top + 26.0 + 28.0 * k as f32, 22.0, *color);
+        }
     }
 }

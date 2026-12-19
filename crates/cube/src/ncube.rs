@@ -110,7 +110,7 @@ impl fmt::Display for NCubeError {
         match self {
             NCubeError::BadLength(len) => write!(
                 f,
-                "{len} facettes reçues : il en faut 6·N², avec N de {MIN_SIZE} à {MAX_SIZE} (24, 54, 96, 150, 216 ou 294)"
+                "{len} facettes : il en faut 6·N² (24, 54, 96, 150, 216 ou 294)"
             ),
             NCubeError::BadLetter(c) => write!(f, "lettre de facette invalide '{c}' (attendu U R F D L B)"),
             NCubeError::WrongColorCount { color, count, expected } => write!(
@@ -120,7 +120,7 @@ impl fmt::Display for NCubeError {
             ),
             NCubeError::WrongCenters => write!(
                 f,
-                "centres impossibles : le jaune doit être opposé au blanc, le vert au bleu, le rouge à l'orange, dans le bon sens"
+                "centres impossibles : paires opposées mal placées, ou cube miroir"
             ),
             NCubeError::NotThree(n) => write!(f, "opération réservée au 3×3 (cube {n}×{n})"),
             NCubeError::Invalid(e) => write!(f, "{e}"),
@@ -364,6 +364,23 @@ mod tests {
                     assert!(along > 0 || normal_j != normal, "n {n}, facette {i}, dir {dir:?} -> {j}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn error_messages_fit_one_line() {
+        // Affichés sur une ligne du visualiseur : environ 70 caractères au plus.
+        let errors = [
+            NCubeError::BadLength(53),
+            NCubeError::BadLetter('X'),
+            NCubeError::WrongColorCount { color: Color::R, count: 26, expected: 25 },
+            NCubeError::WrongCenters,
+            NCubeError::NotThree(4),
+            NCubeError::Invalid(CubeError::InvalidCorner(3)),
+        ];
+        for e in errors {
+            let text = e.to_string();
+            assert!(text.chars().count() <= 70, "{} caractères : {text}", text.chars().count());
         }
     }
 

@@ -30,6 +30,15 @@ pub fn typed_digit(c: char) -> Option<u8> {
     azerty.iter().position(|&a| a == c).map(|d| d as u8)
 }
 
+/// `'` tapé après un coup : le dernier coup de l'historique devient son inverse.
+/// Renvoie le mouvement à jouer en plus pour y arriver (aucun pour un demi-tour).
+pub fn prime_last(history: &mut [NMove]) -> Option<NMove> {
+    let last = history.last_mut()?;
+    let fix = NMove::new(last.face, last.outer, last.inner, (4 - 2 * last.turns % 4) % 4);
+    *last = last.inverse();
+    (fix.turns != 0).then_some(fix)
+}
+
 #[derive(Default)]
 pub struct PlayState {
     pub history: Vec<NMove>,
@@ -52,6 +61,20 @@ mod tests {
         assert_eq!(typed_digit('è'), Some(7));
         assert_eq!(typed_digit('&'), Some(1));
         assert_eq!(typed_digit('r'), None);
+    }
+
+    #[test]
+    fn apostrophe_inverts_last_move() {
+        let r = NMove::face_turn(Face::R, 1);
+        let mut h = vec![r];
+        assert_eq!(prime_last(&mut h), Some(NMove::face_turn(Face::R, 2)));
+        assert_eq!(h, vec![r.inverse()]);
+
+        let mut half = vec![NMove::slice(Face::U, 2, 2)];
+        assert_eq!(prime_last(&mut half), None);
+        assert_eq!(half, vec![NMove::slice(Face::U, 2, 2)]);
+
+        assert_eq!(prime_last(&mut []), None);
     }
 
     #[test]
