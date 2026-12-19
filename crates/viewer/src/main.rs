@@ -2,6 +2,7 @@
 
 mod anim;
 mod play;
+mod pick;
 mod player;
 mod render;
 mod shell;

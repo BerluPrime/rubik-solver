@@ -4,10 +4,13 @@
 use cube::{format_moves, format_nmoves, random_nscramble, random_scramble, CubieCube, Face, NCube, NMove, Rng};
 use macroquad::prelude::*;
 
+use cube::ncube::{facelet_geometry_n, turn_from_drag};
+
 use crate::anim::Animator;
+use crate::pick::{choose_axis, facelet_center, in_plane_axes, mouse_ray, pick_facelet, project, DRAG_PX};
 use crate::play::{prefixed_move, typed_digit, KeyPrefix, PlayState};
 use crate::player::Player;
-use crate::render::{draw_rubik, Orbit};
+use crate::render::{draw_rubik, to_vec3, world_scale, Orbit};
 use crate::ui::{draw_mode_banner, text, wrap, ACCENT, DIM, ERROR, PANEL, SIDE_W, TEXT};
 
 /// Durée d'affichage d'un message (secondes).
@@ -20,6 +23,14 @@ pub enum Mode {
     Solve,
 }
 
+/// Appui de la souris commencé sur une facette.
+struct Gesture {
+    facelet: usize,
+    start: Vec2,
+    /// Le quart de tour de ce geste a déjà été joué.
+    done: bool,
+}
+
 pub struct Shell {
     mode: Mode,
     /// L'état du cube en Setup et en Manipulation.
@@ -30,6 +41,7 @@ pub struct Shell {
     player: Option<Player>,
     orbit: Orbit,
     last_mouse: Option<Vec2>,
+    gesture: Option<Gesture>,
     message: Option<(String, f32, Color)>,
 }
 
@@ -43,6 +55,7 @@ impl Shell {
             player: None,
             orbit: Orbit::default(),
             last_mouse: None,
+            gesture: None,
             message: None,
         };
         if mode == Mode::Solve {
@@ -94,7 +107,7 @@ impl Shell {
             self.on_tab();
             return;
         }
-        self.handle_camera();
+        self.handle_mouse();
         match self.mode {
             Mode::Solve => self.update_solve(dt),
             Mode::Play => self.update_play(dt, &typed),
@@ -118,9 +131,53 @@ impl Shell {
         }
     }
 
-    fn handle_camera(&mut self) {
+    /// Facette sous la souris (hors du panneau de gauche).
+    fn facelet_under(&self, mouse: Vec2) -> Option<usize> {
+        if mouse.x < SIDE_W {
+            return None;
+        }
+        let ndc = vec2(2.0 * mouse.x / screen_width() - 1.0, 1.0 - 2.0 * mouse.y / screen_height());
+        let (origin, dir) = mouse_ray(self.orbit.camera().matrix(), ndc);
+        pick_facelet(self.cube.n(), origin, dir)
+    }
+
+    /// Le quart de tour qui suit le mieux un glissement commencé sur `facelet`.
+    fn turn_for_drag(&self, facelet: usize, drag: Vec2) -> NMove {
+        let n = self.cube.n();
+        let vp = self.orbit.camera().matrix();
+        let screen = vec2(screen_width(), screen_height());
+        let center = facelet_center(n, facelet);
+        let at = project(vp, center, screen);
+        let candidates: Vec<_> = in_plane_axes(facelet_geometry_n(n, facelet).1)
+            .iter()
+            .map(|&a| (a, project(vp, center + to_vec3(a) * world_scale(n), screen) - at))
+            .collect();
+        turn_from_drag(n, facelet, choose_axis(&candidates, drag))
+    }
+
+    /// Souris : geste sur le cube en Manipulation, sinon caméra (et molette pour zoomer).
+    fn handle_mouse(&mut self) {
         let mouse = Vec2::from(mouse_position());
-        if is_mouse_button_down(MouseButton::Left) || is_mouse_button_down(MouseButton::Right) {
+        if is_mouse_button_pressed(MouseButton::Left) && self.mode == Mode::Play {
+            self.gesture = self.facelet_under(mouse).map(|facelet| Gesture { facelet, start: mouse, done: false });
+        }
+        if !is_mouse_button_down(MouseButton::Left) {
+            self.gesture = None;
+        }
+        if let Some(g) = &self.gesture {
+            let drag = mouse - g.start;
+            if !g.done && drag.length() >= DRAG_PX {
+                let m = self.turn_for_drag(g.facelet, drag);
+                self.do_move(m);
+                if let Some(g) = &mut self.gesture {
+                    g.done = true;
+                }
+            }
+        }
+
+        let orbiting = is_mouse_button_down(MouseButton::Right)
+            || (is_mouse_button_down(MouseButton::Left) && self.gesture.is_none());
+        if orbiting {
             if let Some(last) = self.last_mouse {
                 let d = mouse - last;
                 self.orbit.yaw -= d.x * 0.008;
