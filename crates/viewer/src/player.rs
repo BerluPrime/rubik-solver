@@ -1,6 +1,6 @@
 //! Lecteur de solution : ligne de temps, lecture étape par étape, entrées, interface.
 
-use cube::{format_nmoves, solve, NCube, NMove};
+use cube::{NCube, NMove, NSolution, NStage};
 use macroquad::prelude::*;
 
 use crate::render::{draw_rubik, Orbit, Turn};
@@ -9,24 +9,19 @@ use crate::ui::{measure, text, wrap, ACCENT, BANNER_H, DIM, DONE, PANEL, TEXT};
 /// Pause automatique entre deux étapes pendant la lecture (secondes).
 const STAGE_PAUSE: f32 = 0.9;
 
+/// Nombre maximal de coups affichés d'une sous-étape dans le bandeau.
+const WINDOW_MOVES: usize = 20;
 
-/// Une étape affichée : celles du solveur, précédées si besoin de l'orientation du cube.
-pub struct StageView {
-    pub name: String,
-    pub goal: String,
-    pub steps: Vec<StepView>,
-}
+/// Nom de l'étape que `nsolve` place en tête quand le cube n'est pas orienté.
+const ORIENT_STAGE: &str = "Orienter le cube";
 
-pub struct StepView {
-    pub label: String,
-    pub algorithm: String,
-    pub moves: Vec<NMove>,
-}
-
-impl StageView {
-    fn move_count(&self) -> usize {
-        self.steps.iter().map(|s| s.moves.len()).sum()
+/// Fenêtre de `max` coups parmi `len`, contenant `cursor`, centrée autant que possible.
+pub fn move_window(len: usize, cursor: usize, max: usize) -> std::ops::Range<usize> {
+    if len <= max {
+        return 0..len;
     }
+    let start = cursor.saturating_sub(max / 2).min(len - max);
+    start..start + max
 }
 
 /// Un coup de la solution, avec l'étape et la sous-étape auxquelles il appartient.
@@ -48,7 +43,7 @@ pub struct Player {
     scramble_text: String,
     start: NCube,
     cube: NCube,
-    stages: Vec<StageView>,
+    stages: Vec<NStage>,
     /// Numéro affiché de la première étape : 0 si l'orientation est en tête, sinon 1.
     first_number: usize,
     timeline: Vec<Entry>,
@@ -63,48 +58,10 @@ pub struct Player {
 }
 
 impl Player {
-    /// Prépare la lecture de la résolution de `start` (3×3 seulement pour l'instant).
-    pub fn new(start: NCube, scramble_text: String) -> Result<Player, String> {
-        let n = start.n();
-        if n != 3 {
-            return Err(format!("Resolution des cubes {n}x{n} : a venir"));
-        }
-        start.validate().map_err(|e| e.to_string())?;
-        let rotation = start.orientation_to_standard().ok_or_else(|| cube::NCubeError::WrongCenters.to_string())?;
-        let mut oriented = start.clone();
-        oriented.apply_all(&rotation);
-        let cubie = oriented.to_cubie().map_err(|e| e.to_string())?;
-        let solution = solve(&cubie).map_err(|e| e.to_string())?;
-
-        let mut stages = Vec::new();
-        let first_number = if rotation.is_empty() { 1 } else { 0 };
-        if !rotation.is_empty() {
-            stages.push(StageView {
-                name: "Orienter le cube".into(),
-                goal: "Jaune en haut, vert devant".into(),
-                steps: vec![StepView {
-                    label: "Rotation du cube entier".into(),
-                    algorithm: format_nmoves(3, &rotation),
-                    moves: rotation,
-                }],
-            });
-        }
-        for stage in &solution.stages {
-            stages.push(StageView {
-                name: stage.name.into(),
-                goal: stage.goal.into(),
-                steps: stage
-                    .steps
-                    .iter()
-                    .map(|s| StepView {
-                        label: s.label.clone(),
-                        algorithm: s.algorithm.clone(),
-                        moves: s.moves.iter().map(|&m| m.into()).collect(),
-                    })
-                    .collect(),
-            });
-        }
-
+    /// Prépare la lecture de `solution`, calculée à partir de `start`.
+    pub fn new(start: NCube, scramble_text: String, solution: NSolution) -> Player {
+        let stages = solution.stages;
+        let first_number = if stages.first().is_some_and(|s| s.name == ORIENT_STAGE) { 0 } else { 1 };
         let mut timeline = Vec::new();
         let mut stage_starts = Vec::new();
         for (si, stage) in stages.iter().enumerate() {
@@ -115,7 +72,7 @@ impl Player {
                 }
             }
         }
-        Ok(Player {
+        Player {
             scramble_text,
             cube: start.clone(),
             start,
@@ -129,7 +86,12 @@ impl Player {
             pause: 0.0,
             speed: 2.5,
             show_help: true,
-        })
+        }
+    }
+
+    /// Numéro affiché de la dernière étape (N dans « Etape i/N »).
+    fn last_number(&self) -> usize {
+        (self.stages.len() + self.first_number).saturating_sub(1)
     }
 
     /// L'état affiché, animation en cours terminée.
@@ -388,19 +350,29 @@ impl Player {
         let entry = &self.timeline[f];
         let stage = &self.stages[entry.stage];
         let step = &stage.steps[entry.step];
-        let last = self.stages.len() - 1 + self.first_number;
+        let last = self.last_number();
         let title = format!("Etape {}/{} - {}", entry.stage + self.first_number, last, stage.name);
         text(&title, x, y0 + 34.0, 28.0, ACCENT);
         text(&stage.goal, x, y0 + 58.0, 18.0, DIM);
         text(&format!("{}   [{}]", step.label, step.algorithm), x, y0 + 86.0, 20.0, TEXT);
 
-        // Coups de la sous-étape, le coup courant en surbrillance
+        // Coups de la sous-étape (fenêtre glissante), le coup courant en surbrillance
+        let n = self.start.n();
         let size = 30.0;
         let mut cx = x;
         let cy = y0 + 128.0;
-        for (k, mv) in step.moves.iter().enumerate() {
-            let s = mv.notation(3);
+        let window = move_window(step.moves.len(), entry.index, WINDOW_MOVES);
+        if window.start > 0 {
+            text("...", cx, cy, size, DIM);
+            cx += measure("...", size) + 18.0;
+        }
+        for k in window.clone() {
+            let s = step.moves[k].notation(n);
             let tw = measure(&s, size);
+            if cx + tw > screen_width() - 60.0 {
+                text("...", cx, cy, size, DIM);
+                break;
+            }
             let color = if k == entry.index {
                 draw_rectangle(cx - 6.0, cy - 26.0, tw + 12.0, 34.0, ACCENT);
                 Color::new(0.1, 0.1, 0.1, 1.0)
@@ -411,9 +383,8 @@ impl Player {
             };
             text(&s, cx, cy, size, color);
             cx += tw + 18.0;
-            if cx > screen_width() - 60.0 {
+            if k + 1 == window.end && window.end < step.moves.len() {
                 text("...", cx, cy, size, DIM);
-                break;
             }
         }
     }
@@ -443,41 +414,68 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cube::{Face, NCube, NMove};
+    use cube::{nsolve, Face, NCube, NMove};
+
+    fn player_for(start: NCube) -> Player {
+        let solution = nsolve(&start).unwrap();
+        Player::new(start, "t".into(), solution)
+    }
+
+    fn scrambled(n: usize) -> NCube {
+        let mut c = NCube::solved(n);
+        c.apply_all(&cube::parse_nmoves(n, "R U2 F' L D B2 R' U F2 D' L2").unwrap());
+        c
+    }
 
     #[test]
-    fn player_refuses_other_sizes() {
-        let e = Player::new(NCube::solved(4), "t".into()).err().unwrap();
-        assert!(e.contains("a venir"), "{e}");
+    fn move_window_contains_cursor() {
+        assert_eq!(move_window(5, 2, 10), 0..5);
+        assert_eq!(move_window(300, 0, 20), 0..20);
+        assert_eq!(move_window(300, 150, 20), 140..160);
+        assert_eq!(move_window(300, 299, 20), 280..300);
     }
 
     #[test]
     fn player_adds_orientation_stage() {
         let mut c = NCube::solved(3);
         c.apply(NMove::rotation(Face::F, 3, 1));
-        let p = Player::new(c, "t".into()).unwrap();
+        let p = player_for(c);
         assert_eq!(p.stages[0].name, "Orienter le cube");
         assert_eq!(p.stages.len(), 8);
     }
 
-    fn scrambled() -> NCube {
-        let mut c = NCube::solved(3);
-        c.apply_all(&cube::parse_nmoves(3, "R U2 F' L D B2 R' U F2 D' L2").unwrap());
-        c
-    }
-
     #[test]
     fn player_without_rotation_has_seven_stages() {
-        let p = Player::new(scrambled(), "t".into()).unwrap();
+        let p = player_for(scrambled(3));
         assert_eq!(p.stages.len(), 7);
         assert_ne!(p.stages[0].name, "Orienter le cube");
     }
 
     #[test]
+    fn player_numbers_stages() {
+        // Sans orientation : 1..N
+        let p = player_for(scrambled(3));
+        assert_eq!(p.first_number, 1);
+        assert_eq!(p.last_number(), 7);
+        let p2 = player_for(scrambled(2));
+        // Un 2x2 n'a pas de centres : l'orientation en tête ne dépend que de la solution.
+        let oriented = p2.stages[0].name == "Orienter le cube";
+        assert_eq!(p2.first_number, if oriented { 0 } else { 1 });
+        assert_eq!(p2.last_number() - p2.first_number + 1, p2.stages.len());
+        // Avec orientation : 0..N
+        let mut c = scrambled(3);
+        c.apply(NMove::rotation(Face::R, 3, 1));
+        let p3 = player_for(c);
+        assert_eq!(p3.first_number, 0);
+        assert_eq!(p3.last_number(), 7);
+        assert_eq!(p3.stages.len(), 8);
+    }
+
+    #[test]
     fn player_timeline_solves() {
-        let mut start = scrambled();
+        let mut start = scrambled(3);
         start.apply(NMove::rotation(Face::R, 3, 1));
-        let p = Player::new(start.clone(), "t".into()).unwrap();
+        let p = player_for(start.clone());
         let moves: Vec<NMove> = p.timeline.iter().map(|e| e.mv).collect();
         start.apply_all(&moves);
         assert!(start.is_solved());
