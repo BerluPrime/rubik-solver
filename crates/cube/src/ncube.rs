@@ -110,8 +110,8 @@ impl std::error::Error for NCubeError {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NCube {
-    n: usize,
-    facelets: Vec<Color>,
+    pub(crate) n: usize,
+    pub(crate) facelets: Vec<Color>,
 }
 
 impl NCube {

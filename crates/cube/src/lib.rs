@@ -11,6 +11,7 @@ pub mod geometry;
 pub mod moves;
 pub mod ncube;
 pub mod nmove;
+pub mod nvalidate;
 pub mod scramble;
 mod search;
 pub mod solver;
