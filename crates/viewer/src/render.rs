@@ -1,21 +1,28 @@
-//! Dessin du cube en 3D : 26 pièces noires + 54 autocollants colorés.
+//! Dessin du cube N×N en 3D : pièces de surface noires + autocollants colorés.
 //!
-//! Le rendu ne garde aucun état : les couleurs viennent du `CubieCube` courant et
-//! la position de chaque autocollant de `cube::geometry`. Pendant une animation,
-//! la couche qui tourne est simplement dessinée avec une rotation partielle.
+//! Le rendu ne garde aucun état : les couleurs viennent du `NCube` courant et la
+//! position de chaque autocollant de `cube::ncube` (coordonnées doublées). Le cube est
+//! mis à l'échelle pour garder la même taille à l'écran quelle que soit N. Pendant une
+//! animation, les couches qui tournent sont dessinées avec une rotation partielle.
 
 use std::f32::consts::FRAC_PI_2;
 
-use cube::facelet::to_facelets;
-use cube::geometry::{face_rotation, facelet_geometry, IVec3};
-use cube::{CubieCube, Move};
+use cube::geometry::{face_normal, IVec3};
+use cube::ncube::{facelet_count, facelet_geometry_n, in_layers};
+use cube::{NCube, NMove};
 use macroquad::models::draw_affine_parallelogram;
 use macroquad::prelude::*;
 
 const BODY_COLOR: Color = Color::new(0.06, 0.06, 0.07, 1.0);
-const BODY_HALF: f32 = 0.49;
-const STICKER_HALF: f32 = 0.42;
-const STICKER_LIFT: f32 = 0.502;
+// Proportions d'une pièce dont le pas est 1 (multipliées par `2 · world_scale(n)`).
+pub const BODY_HALF: f32 = 0.49;
+pub const STICKER_HALF: f32 = 0.42;
+pub const STICKER_LIFT: f32 = 0.502;
+
+/// Facteur coordonnées doublées → monde : un 3×3 garde sa taille d'origine.
+pub fn world_scale(n: usize) -> f32 {
+    1.5 / n as f32
+}
 
 #[derive(Clone, Copy)]
 pub struct Orbit {
@@ -50,17 +57,17 @@ impl Orbit {
 
 /// Mouvement en cours d'animation, `t` dans [0, 1].
 pub struct Turn {
-    pub mv: Move,
+    pub mv: NMove,
     pub t: f32,
 }
 
-fn unit(axis: usize) -> Vec3 {
+pub fn unit(axis: usize) -> Vec3 {
     let mut v = Vec3::ZERO;
     v[axis] = 1.0;
     v
 }
 
-fn to_vec3(v: IVec3) -> Vec3 {
+pub fn to_vec3(v: IVec3) -> Vec3 {
     vec3(v[0] as f32, v[1] as f32, v[2] as f32)
 }
 
@@ -92,46 +99,52 @@ fn draw_square(center: Vec3, normal: IVec3, lift: f32, half: f32, q: Quat, color
     );
 }
 
-pub fn draw_rubik(cube: &CubieCube, turn: Option<&Turn>) {
-    let colors = to_facelets(cube);
+pub fn draw_rubik(cube: &NCube, turn: Option<&Turn>) {
+    let n = cube.n();
+    let scale = world_scale(n);
+    let u = 2.0 * scale;
+    let world = |p: IVec3| to_vec3(p) * scale;
 
     let rotation = turn.map(|turn| {
-        let (axis, layer, sign) = face_rotation(turn.mv.face);
+        let normal = face_normal(turn.mv.face);
+        let axis = normal.iter().position(|&v| v != 0).unwrap();
         let quarters = match turn.mv.turns {
             1 => 1.0,
             2 => 2.0,
             _ => -1.0,
         };
-        let angle = sign as f32 * quarters * FRAC_PI_2 * smoothstep(turn.t);
-        (axis, layer, Quat::from_axis_angle(unit(axis), angle))
+        let angle = -(normal[axis] as f32) * quarters * FRAC_PI_2 * smoothstep(turn.t);
+        (turn.mv, Quat::from_axis_angle(unit(axis), angle))
     });
     let rot_for = |p: IVec3| match rotation {
-        Some((axis, layer, q)) if p[axis] == layer => q,
+        Some((mv, q)) if in_layers(n, mv, p) => q,
         _ => Quat::IDENTITY,
     };
 
-    // Corps noirs des 26 pièces visibles
+    // Corps noirs des pièces de surface
+    let m = n as i32 - 1;
     let normals: [IVec3; 6] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
-    for x in -1..=1 {
-        for y in -1..=1 {
-            for z in -1..=1 {
-                if x == 0 && y == 0 && z == 0 {
+    let coords: Vec<i32> = (0..n as i32).map(|k| 2 * k - m).collect();
+    for &x in &coords {
+        for &y in &coords {
+            for &z in &coords {
+                if x.abs() != m && y.abs() != m && z.abs() != m {
                     continue;
                 }
                 let p = [x, y, z];
                 let q = rot_for(p);
-                for n in normals {
-                    draw_square(to_vec3(p), n, BODY_HALF, BODY_HALF, q, BODY_COLOR);
+                for nrm in normals {
+                    draw_square(world(p), nrm, BODY_HALF * u, BODY_HALF * u, q, BODY_COLOR);
                 }
             }
         }
     }
 
     // Autocollants
-    for (i, col) in colors.iter().enumerate() {
-        let (p, n) = facelet_geometry(i);
-        let (r, g, b) = col.rgb();
+    for i in 0..facelet_count(n) {
+        let (p, nrm) = facelet_geometry_n(n, i);
+        let (r, g, b) = cube.get(i).rgb();
         let color = Color::from_rgba(r, g, b, 255);
-        draw_square(to_vec3(p), n, STICKER_LIFT, STICKER_HALF, rot_for(p), color);
+        draw_square(world(p), nrm, STICKER_LIFT * u, STICKER_HALF * u, rot_for(p), color);
     }
 }
