@@ -10,15 +10,9 @@ pub mod facelet;
 pub mod geometry;
 pub mod moves;
 pub mod n2x2;
-// Consommé par les étapes centres, arêtes et parités (à venir) : d'ici là, non utilisé.
-#[allow(dead_code)]
 mod nalgs;
-// Consommé par `nsolve` pour N ≥ 4 (à venir) : d'ici là, seulement par ses tests.
-#[allow(dead_code)]
 mod ncenters;
 pub mod ncube;
-// Consommé par `nsolve` pour N ≥ 4 (à venir) : d'ici là, seulement par ses tests.
-#[allow(dead_code)]
 mod nedges;
 pub mod nmove;
 pub mod nsearch;

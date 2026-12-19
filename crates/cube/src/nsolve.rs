@@ -1,11 +1,17 @@
 //! Point d'entrée du solveur N×N : types de solution, vérification des pièces, et
 //! résolution du 3×3 (réutilise le solveur « méthode débutant »).
 
-use crate::facelet::{corner_name, edge_name, Color, CORNER_COLOR, EDGE_COLOR};
-use crate::ncube::{corner_facelets_n, wing_facelets_n, NCube};
-use crate::nmove::{format_nmoves, NMove};
+use crate::cubie::CubieCube;
+use crate::facelet::{
+    corner_name, edge_name, from_facelets, Color, Facelets, CORNER_COLOR, EDGE_COLOR, from_facelets_unchecked,
+};
 use crate::n2x2::solve_2x2;
-use crate::solver::{solve, SolveError};
+use crate::nalgs::{oll_parity, pll_parity};
+use crate::ncenters::solve_centers;
+use crate::ncube::{corner_facelets_n, wing_facelets_n, NCube};
+use crate::nedges::solve_edges;
+use crate::nmove::{format_nmoves, NMove};
+use crate::solver::{solve_with_hook, ParityHook, SolveError, Stage};
 
 /// Une sous-étape : placer une pièce, ou appliquer un algorithme.
 #[derive(Clone, Debug)]
@@ -71,6 +77,9 @@ pub fn check_pieces(cube: &NCube) -> Result<(), SolveError> {
     if twist % 3 != 0 {
         return Err(impossible("un coin est tourné sur lui-même : impossible avec un vrai cube".into()));
     }
+    if n >= 5 && n % 2 == 1 {
+        skeleton_check(cube)?;
+    }
     if n >= 4 {
         let mut counts = [0usize; 12];
         for (_, pair) in wing_facelets_n(n) {
@@ -100,6 +109,112 @@ pub fn check_pieces(cube: &NCube) -> Result<(), SolveError> {
     Ok(())
 }
 
+/// N impair ≥ 5 : coins, aile du milieu de chaque arête et centres fixes forment un vrai 3×3 ;
+/// sinon aucune suite de coups ne le résoudra (arête du milieu retournée, parité de pièces…).
+fn skeleton_check(cube: &NCube) -> Result<(), SolveError> {
+    let n = cube.n();
+    let rotation = cube.orientation_to_standard().ok_or_else(|| SolveError::Impossible("centres impossibles".into()))?;
+    let mut oriented = cube.clone();
+    oriented.apply_all(&rotation);
+    let mut f: Facelets = oriented.reduced_to_3x3();
+    let wings = wing_facelets_n(n);
+    for e in 0..12 {
+        let pair = wings[e * (n - 2) + (n - 3) / 2].1;
+        for k in 0..2 {
+            f[crate::facelet::EDGE_FACELET[e][k]] = oriented.get(pair[k]);
+        }
+    }
+    for (i, face) in Color::ALL.iter().enumerate() {
+        f[i * 9 + 4] = *face;
+    }
+    from_facelets(&f).map(|_| ()).map_err(|e| {
+        SolveError::Impossible(format!("arête du milieu retournée ou parité impossible ({e})"))
+    })
+}
+
+/// Parités des cubes pairs : un grand cube réduit à un 3×3 peut avoir une arête retournée
+/// ou deux arêtes échangées, impossibles sur un vrai 3×3. On les corrige avec un algorithme
+/// qui ne touche, en couleurs, qu'à ces arêtes.
+struct NParity {
+    n: usize,
+    /// Une parité est apparue alors qu'elle ne le devrait pas (N impair), ou la correction a échoué.
+    failed: bool,
+}
+
+impl NParity {
+    fn fix(&mut self, c: &mut CubieCube, label: &str, alg: fn(usize) -> Vec<NMove>) -> Option<NStep> {
+        if self.n % 2 == 1 {
+            self.failed = true;
+            return None;
+        }
+        let alg = alg(self.n);
+        let mut cube = NCube::from_reduced(self.n, c);
+        cube.apply_all(&alg);
+        match from_facelets_unchecked(&cube.reduced_to_3x3()) {
+            Ok(fixed) => {
+                *c = fixed;
+                Some(NStep { label: label.into(), algorithm: format_nmoves(self.n, &alg), moves: alg })
+            }
+            Err(_) => {
+                self.failed = true;
+                None
+            }
+        }
+    }
+}
+
+impl ParityHook for NParity {
+    fn oll(&mut self, c: &mut CubieCube) -> Option<NStep> {
+        if c.eo.iter().map(|&o| o as usize).sum::<usize>() % 2 == 0 {
+            return None;
+        }
+        self.fix(c, "Parité OLL (une arête retournée)", oll_parity)
+    }
+
+    fn pll(&mut self, c: &mut CubieCube) -> Option<NStep> {
+        if permutation_parity(&c.cp) == permutation_parity(&c.ep) {
+            return None;
+        }
+        self.fix(c, "Parité PLL (deux arêtes échangées)", pll_parity)
+    }
+}
+
+fn permutation_parity(p: &[u8]) -> usize {
+    (0..p.len()).flat_map(|i| (i + 1..p.len()).map(move |j| (i, j))).filter(|&(i, j)| p[i] > p[j]).count() % 2
+}
+
+fn convert(stage: Stage) -> NStage {
+    NStage {
+        name: stage.name.to_string(),
+        goal: stage.goal.to_string(),
+        steps: stage
+            .steps
+            .into_iter()
+            .map(|s| NStep {
+                label: s.label,
+                algorithm: s.algorithm,
+                moves: s.moves.into_iter().map(NMove::from).collect(),
+            })
+            .collect(),
+    }
+}
+
+/// Résout cube.n() ≥ 3 une fois ramené à un 3×3 : étapes du 3×3, avec les parités en tête
+/// de la croix jaune et des arêtes jaunes.
+fn solve_reduced(n: usize, reduced: &CubieCube) -> Result<Vec<NStage>, SolveError> {
+    let mut hook = NParity { n, failed: false };
+    let result = solve_with_hook(reduced, &mut hook);
+    if hook.failed {
+        return Err(SolveError::Internal("parité inattendue ou irréparable".into()));
+    }
+    let (solution, parity) = result?;
+    let mut stages: Vec<NStage> = solution.stages.into_iter().map(convert).collect();
+    for (index, step) in parity {
+        stages[index].steps.insert(0, step);
+    }
+    Ok(stages)
+}
+
 /// Résout un cube N×N en étapes lisibles.
 pub fn nsolve(cube: &NCube) -> Result<NSolution, SolveError> {
     check_pieces(cube)?;
@@ -107,41 +222,46 @@ pub fn nsolve(cube: &NCube) -> Result<NSolution, SolveError> {
     if n == 2 {
         return Ok(NSolution { n, stages: solve_2x2(cube)? });
     }
-    if n != 3 {
-        return Err(SolveError::Internal("à venir".into()));
-    }
-    let rotation = cube
-        .orientation_to_standard()
-        .ok_or_else(|| SolveError::Impossible("centres impossibles".into()))?;
-    let mut oriented = cube.clone();
-    oriented.apply_all(&rotation);
-    let solution = solve(&oriented.to_cubie().map_err(|e| SolveError::Impossible(e.to_string()))?)?;
     let mut stages = Vec::new();
-    if !rotation.is_empty() {
-        stages.push(NStage {
-            name: "Orienter le cube".into(),
-            goal: "Jaune en haut, vert devant".into(),
-            steps: vec![NStep {
-                label: "Rotation du cube entier".into(),
-                algorithm: format_nmoves(n, &rotation),
-                moves: rotation,
-            }],
-        });
+    let mut work = cube.clone();
+    if n % 2 == 1 {
+        let rotation = cube
+            .orientation_to_standard()
+            .ok_or_else(|| SolveError::Impossible("centres impossibles".into()))?;
+        work.apply_all(&rotation);
+        if !rotation.is_empty() {
+            stages.push(NStage {
+                name: "Orienter le cube".into(),
+                goal: "Jaune en haut, vert devant".into(),
+                steps: vec![NStep {
+                    label: "Rotation du cube entier".into(),
+                    algorithm: format_nmoves(n, &rotation),
+                    moves: rotation,
+                }],
+            });
+        }
     }
-    for stage in solution.stages {
-        stages.push(NStage {
-            name: stage.name.to_string(),
-            goal: stage.goal.to_string(),
-            steps: stage
-                .steps
-                .into_iter()
-                .map(|s| NStep {
-                    label: s.label,
-                    algorithm: s.algorithm,
-                    moves: s.moves.into_iter().map(NMove::from).collect(),
-                })
-                .collect(),
-        });
+    if n == 3 {
+        let c = work.to_cubie().map_err(|e| SolveError::Impossible(e.to_string()))?;
+        c.verify()?;
+        stages.extend(solve_reduced(n, &c)?);
+        return Ok(NSolution { n, stages });
+    }
+    // Un cube déjà résolu (aux rotations près) n'a ni centres ni arêtes à former : sinon la
+    // rotation `z` des centres ajouterait deux coups inutiles.
+    if !work.is_solved() {
+        stages.extend(solve_centers(&mut work)?);
+        stages.extend(solve_edges(&mut work)?);
+    }
+    let reduced = from_facelets_unchecked(&work.reduced_to_3x3())
+        .map_err(|e| SolveError::Internal(format!("lecture du cube réduit : {e}")))?;
+    stages.extend(solve_reduced(n, &reduced)?);
+    let mut check = cube.clone();
+    for stage in &stages {
+        check.apply_all(&stage.moves());
+    }
+    if !check.is_solved() {
+        return Err(SolveError::Internal(format!("le {n}×{n} n'est pas résolu à la fin")));
     }
     Ok(NSolution { n, stages })
 }
@@ -149,9 +269,11 @@ pub fn nsolve(cube: &NCube) -> Result<NSolution, SolveError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cubie::CubieCube;
+    use crate::solver::solve;
     use crate::moves::Face;
     use crate::facelet::{CORNER_FACELET, EDGE_FACELET};
+    use crate::nalgs::{oll_parity, pll_parity};
+    use crate::nmove::{parse_nmoves, random_nscramble};
     use crate::scramble::{random_scramble, Rng};
 
     #[test]
@@ -197,6 +319,157 @@ mod tests {
         c.set(a, cb);
         c.set(b, ca);
         assert!(matches!(nsolve(&c), Err(SolveError::Impossible(_))));
+    }
+
+    fn scrambled(n: usize, rng: &mut Rng) -> NCube {
+        let mut cube = NCube::solved(n);
+        cube.apply_all(&random_nscramble(rng, n));
+        cube
+    }
+
+    /// Rejoue chaque étape sur une copie : le cube est résolu à la fin.
+    fn assert_solves(cube: &NCube) -> NSolution {
+        let ns = nsolve(cube).unwrap_or_else(|e| panic!("n = {} : {e}", cube.n()));
+        let mut replay = cube.clone();
+        for stage in &ns.stages {
+            replay.apply_all(&stage.moves());
+        }
+        assert!(replay.is_solved(), "n = {} non résolu", cube.n());
+        ns
+    }
+
+    #[test]
+    fn nsolve_all_sizes_random() {
+        let mut rng = Rng::new(77);
+        for (n, count) in [(2, 20), (4, 20), (5, 20), (6, 5), (7, 5)] {
+            for _ in 0..count {
+                assert_solves(&scrambled(n, &mut rng));
+            }
+        }
+    }
+
+    /// Cube résolu, puis algorithme de parité, puis quelques tours de face.
+    fn with_parity(n: usize, algs: &[Vec<NMove>]) -> NCube {
+        let mut cube = NCube::solved(n);
+        for a in algs {
+            cube.apply_all(a);
+        }
+        cube.apply_all(&parse_nmoves(n, "R U F2 L' D B").unwrap());
+        cube
+    }
+
+    fn stage<'a>(ns: &'a NSolution, name: &str) -> &'a NStage {
+        ns.stages.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("étape {name} absente"))
+    }
+
+    const OLL_LABEL: &str = "Parité OLL (une arête retournée)";
+    const PLL_LABEL: &str = "Parité PLL (deux arêtes échangées)";
+
+    #[test]
+    fn oll_parity_alone_4x4() {
+        let ns = assert_solves(&with_parity(4, &[oll_parity(4)]));
+        let cross = stage(&ns, "Croix jaune");
+        assert_eq!(cross.steps[0].label, OLL_LABEL);
+        assert_eq!(cross.steps[0].algorithm, format_nmoves(4, &oll_parity(4)));
+        assert!(cross.steps.len() >= 2);
+        assert!(ns.stages.iter().flat_map(|s| &s.steps).all(|s| s.label != PLL_LABEL));
+    }
+
+    #[test]
+    fn pll_parity_alone_4x4() {
+        let ns = assert_solves(&with_parity(4, &[pll_parity(4)]));
+        let edges = stage(&ns, "Arêtes jaunes");
+        assert_eq!(edges.steps[0].label, PLL_LABEL);
+        assert_eq!(edges.steps[0].algorithm, format_nmoves(4, &pll_parity(4)));
+        assert!(ns.stages.iter().flat_map(|s| &s.steps).all(|s| s.label != OLL_LABEL));
+    }
+
+    #[test]
+    fn both_parities_4x4() {
+        let ns = assert_solves(&with_parity(4, &[oll_parity(4), pll_parity(4)]));
+        assert_eq!(stage(&ns, "Croix jaune").steps[0].label, OLL_LABEL);
+        assert_eq!(stage(&ns, "Arêtes jaunes").steps[0].label, PLL_LABEL);
+    }
+
+    #[test]
+    fn both_parities_6x6() {
+        let ns = assert_solves(&with_parity(6, &[oll_parity(6), pll_parity(6)]));
+        assert_eq!(stage(&ns, "Croix jaune").steps[0].label, OLL_LABEL);
+        assert_eq!(stage(&ns, "Arêtes jaunes").steps[0].label, PLL_LABEL);
+    }
+
+    #[test]
+    fn solved_cubes_need_no_moves() {
+        for n in 2..=7 {
+            let ns = nsolve(&NCube::solved(n)).unwrap();
+            assert_eq!(ns.move_count(), 0, "n = {n}");
+        }
+    }
+
+    #[test]
+    fn three_by_three_unchanged() {
+        let mut rng = Rng::new(31);
+        for _ in 0..20 {
+            let c = CubieCube::from_moves(&random_scramble(&mut rng, 25));
+            let reference = solve(&c).unwrap();
+            let ns = nsolve(&NCube::from_cubie(&c)).unwrap();
+            let expected: Vec<NMove> = reference.moves().into_iter().map(NMove::from).collect();
+            assert_eq!(ns.moves(), expected);
+            let labels: Vec<_> = ns.stages.iter().flat_map(|s| s.steps.iter().map(|x| x.label.clone())).collect();
+            let want: Vec<_> = reference.stages.iter().flat_map(|s| s.steps.iter().map(|x| x.label.clone())).collect();
+            assert_eq!(labels, want);
+        }
+    }
+
+    #[test]
+    fn middle_edge_flipped_5x5_is_impossible() {
+        let mut c = NCube::solved(5);
+        let wings = wing_facelets_n(5);
+        // Aile du milieu (t = 1) de l'arête 0.
+        let [a, b] = wings[1].1;
+        let (ca, cb) = (c.get(a), c.get(b));
+        c.set(a, cb);
+        c.set(b, ca);
+        let err = nsolve(&c).unwrap_err();
+        assert!(matches!(err, SolveError::Impossible(_)), "{err}");
+        // Même chose sur un 7×7 (aile du milieu t = 2).
+        let mut c = NCube::solved(7);
+        let [a, b] = wing_facelets_n(7)[2].1;
+        let (ca, cb) = (c.get(a), c.get(b));
+        c.set(a, cb);
+        c.set(b, ca);
+        assert!(matches!(nsolve(&c), Err(SolveError::Impossible(_))));
+    }
+
+    #[test]
+    #[ignore]
+    fn budget_7x7() {
+        let mut rng = Rng::new(7);
+        let mut total = 0;
+        for i in 0..5 {
+            let cube = scrambled(7, &mut rng);
+            let t = std::time::Instant::now();
+            let ns = assert_solves(&cube);
+            let dt = t.elapsed();
+            println!("7x7 #{i} : {dt:?}, {} coups", ns.move_count());
+            assert!(dt.as_secs_f64() < 5.0, "trop lent : {dt:?}");
+            total += ns.move_count();
+        }
+        println!("7x7 moyenne : {} coups", total / 5);
+    }
+
+    #[test]
+    #[ignore]
+    fn average_moves_per_size() {
+        let mut rng = Rng::new(99);
+        for n in 2..=7 {
+            let count = if n <= 5 { 20 } else { 5 };
+            let mut total = 0;
+            for _ in 0..count {
+                total += assert_solves(&scrambled(n, &mut rng)).move_count();
+            }
+            println!("n = {n} : moyenne {} coups ({count} mélanges)", total / count);
+        }
     }
 
     #[test]

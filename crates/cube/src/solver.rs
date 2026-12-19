@@ -20,6 +20,7 @@ use std::sync::OnceLock;
 use crate::cubie::*;
 use crate::facelet::{corner_name, edge_name};
 use crate::moves::{format_moves, parse_moves, simplify, Move};
+use crate::nsolve::NStep;
 use crate::search::{Macro, MacroSet};
 
 /// Une sous-étape : placer une pièce, ou appliquer un algorithme.
@@ -97,23 +98,55 @@ const CROSS_EDGES: [usize; 4] = [DF, DR, DB, DL];
 const FIRST_LAYER_CORNERS: [usize; 4] = [DFR, DLF, DBL, DRB];
 const MIDDLE_EDGES: [usize; 4] = [FR, FL, BL, BR];
 
+/// Crochet appelé au début de la croix jaune (`oll`) et des arêtes jaunes (`pll`) : il peut
+/// corriger une parité de grand cube en modifiant `c`, et renvoie alors la sous-étape.
+pub(crate) trait ParityHook {
+    fn oll(&mut self, c: &mut CubieCube) -> Option<NStep>;
+    fn pll(&mut self, c: &mut CubieCube) -> Option<NStep>;
+}
+
+/// Pas de parité : le 3×3 ordinaire.
+pub(crate) struct NoParity;
+
+impl ParityHook for NoParity {
+    fn oll(&mut self, _: &mut CubieCube) -> Option<NStep> {
+        None
+    }
+    fn pll(&mut self, _: &mut CubieCube) -> Option<NStep> {
+        None
+    }
+}
+
 /// Résout le cube et renvoie la solution découpée en étapes.
 pub fn solve(cube: &CubieCube) -> Result<Solution, SolveError> {
     cube.verify()?;
+    Ok(solve_with_hook(cube, &mut NoParity)?.0)
+}
+
+/// Comme `solve`, mais sans `verify` : l'arête retournée et la parité sont laissées au
+/// crochet. Renvoie aussi les sous-étapes de parité, avec l'indice de l'étape de la
+/// solution en tête de laquelle elles se placent.
+pub(crate) fn solve_with_hook(
+    cube: &CubieCube,
+    hook: &mut dyn ParityHook,
+) -> Result<(Solution, Vec<(usize, NStep)>), SolveError> {
     let mut c = *cube;
-    let stages = vec![
-        white_cross(&mut c),
-        first_layer(&mut c, false)?,
-        second_layer(&mut c)?,
-        yellow_cross(&mut c)?,
-        yellow_edges(&mut c)?,
-        yellow_corners_permute(&mut c, false)?,
-        yellow_corners_orient(&mut c)?,
-    ];
+    let mut parity = Vec::new();
+    let mut stages = vec![white_cross(&mut c), first_layer(&mut c, false)?, second_layer(&mut c)?];
+    if let Some(step) = hook.oll(&mut c) {
+        parity.push((stages.len(), step));
+    }
+    stages.push(yellow_cross(&mut c)?);
+    if let Some(step) = hook.pll(&mut c) {
+        parity.push((stages.len(), step));
+    }
+    stages.push(yellow_edges(&mut c)?);
+    stages.push(yellow_corners_permute(&mut c, false)?);
+    stages.push(yellow_corners_orient(&mut c)?);
     if !c.is_solved() {
         return Err(SolveError::Internal("le cube n'est pas résolu à la fin".into()));
     }
-    Ok(Solution { stages })
+    Ok((Solution { stages }, parity))
 }
 
 // ---------------------------------------------------------------------------

@@ -51,6 +51,7 @@ pub(crate) fn edge_flip() -> Vec<NMove> {
 /// Algorithme des deux dernières arêtes (N ≥ 4) : `Dw R F' U R' F Dw'`, avec `Dw` =
 /// `{h}Dw` (couches 1 à h = N/2 côté D : `Dw` sur 4×4/5×5, `3Dw` sur 6×6/7×7). Son
 /// effet est vérifié en situation par l'étape des arêtes.
+#[cfg(test)]
 pub(crate) fn l2e(n: usize) -> Vec<NMove> {
     debug_assert!(n >= 4, "deux dernières arêtes : n ≥ 4 (n = {n})");
     let d = format!("{}Dw", n / 2);
@@ -74,6 +75,7 @@ pub(crate) fn l2e_layers(n: usize, outer: usize, inner: usize) -> Vec<NMove> {
 ///
 /// Même forme que [`oll_parity`] avec `r` = `kR` et `l` = `kL` ; seuls des centres de U
 /// s'échangent en plus (même couleur).
+#[cfg(test)]
 pub(crate) fn edge_parity_odd(n: usize, k: usize) -> Vec<NMove> {
     debug_assert!(n >= 5 && n % 2 == 1, "parité des arêtes : cube impair ≥ 5 (n = {n})");
     debug_assert!((2..=(n - 1) / 2).contains(&k), "orbite {k} hors de 2..={}", (n - 1) / 2);
