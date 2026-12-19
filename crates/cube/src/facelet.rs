@@ -157,6 +157,14 @@ pub fn to_facelets(c: &CubieCube) -> Facelets {
 }
 
 pub fn from_facelets(f: &Facelets) -> Result<CubieCube, CubeError> {
+    let c = from_facelets_unchecked(f)?;
+    c.verify()?;
+    Ok(c)
+}
+
+/// Comme `from_facelets` (comptes, centres, reconnaissance des pièces) mais sans `verify` :
+/// ni vrillage total, ni retournement, ni parité (utile pour un 2×2 ou un N×N réduit).
+pub(crate) fn from_facelets_unchecked(f: &Facelets) -> Result<CubieCube, CubeError> {
     let mut counts = [0; 6];
     for col in f {
         counts[*col as usize] += 1;
@@ -199,7 +207,6 @@ pub fn from_facelets(f: &Facelets) -> Result<CubieCube, CubeError> {
         c.ep[i] = piece as u8;
         c.eo[i] = ori;
     }
-    c.verify()?;
     Ok(c)
 }
 

@@ -9,6 +9,7 @@ pub mod cubie;
 pub mod facelet;
 pub mod geometry;
 pub mod moves;
+pub mod n2x2;
 pub mod ncube;
 pub mod nmove;
 pub mod nsearch;

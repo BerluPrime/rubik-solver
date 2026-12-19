@@ -103,11 +103,11 @@ pub fn solve(cube: &CubieCube) -> Result<Solution, SolveError> {
     let mut c = *cube;
     let stages = vec![
         white_cross(&mut c),
-        first_layer(&mut c)?,
+        first_layer(&mut c, false)?,
         second_layer(&mut c)?,
         yellow_cross(&mut c)?,
         yellow_edges(&mut c)?,
-        yellow_corners_permute(&mut c)?,
+        yellow_corners_permute(&mut c, false)?,
         yellow_corners_orient(&mut c)?,
     ];
     if !c.is_solved() {
@@ -137,6 +137,10 @@ fn top_edges_oriented(c: &CubieCube) -> bool {
 
 fn top_edges_placed(c: &CubieCube) -> bool {
     (0..4).all(|i| c.ep[i] as usize == i)
+}
+
+fn first_layer_corners_done(c: &CubieCube) -> bool {
+    FIRST_LAYER_CORNERS.iter().all(|&k| c.corner_solved(k))
 }
 
 fn top_corners_placed(c: &CubieCube) -> bool {
@@ -250,7 +254,8 @@ fn macro_step(
 // ---------------------------------------------------------------------------
 // Étape 2 : coins de la première couronne
 
-fn first_layer(c: &mut CubieCube) -> Result<Stage, SolveError> {
+/// `corners_only` : ignore croix et arêtes (le 2×2 n'en a pas).
+pub(crate) fn first_layer(c: &mut CubieCube, corners_only: bool) -> Result<Stage, SolveError> {
     let mut macros = Macro::auf();
     macros.extend(rotations(&["R U R'", "R U' R'", "R U2 R'", "F' U F", "F' U' F", "F' U2 F"]));
     let set = MacroSet::new(macros);
@@ -258,7 +263,9 @@ fn first_layer(c: &mut CubieCube) -> Result<Stage, SolveError> {
     let mut steps = Vec::new();
     for k in 0..4 {
         let done = &FIRST_LAYER_CORNERS[..=k];
-        let goal = |x: &CubieCube| cross_done(x) && done.iter().all(|&p| x.corner_solved(p));
+        let goal = |x: &CubieCube| {
+            (corners_only || cross_done(x)) && done.iter().all(|&p| x.corner_solved(p))
+        };
         let label = format!("Coin {}", corner_name(FIRST_LAYER_CORNERS[k]));
         steps.push(macro_step(c, &set, label, 6, &goal)?);
     }
@@ -334,9 +341,15 @@ fn yellow_edges(c: &mut CubieCube) -> Result<Stage, SolveError> {
 // ---------------------------------------------------------------------------
 // Étape 6 : placement des coins jaunes
 
-fn yellow_corners_permute(c: &mut CubieCube) -> Result<Stage, SolveError> {
-    let set = MacroSet::new(rotations(&["U R U' L' U R' U' L", "L' U R U' L U R' U'"]));
+/// `corners_only` : ignore les arêtes ; ajoute U au jeu (parité impaire possible sur un 2×2).
+pub(crate) fn yellow_corners_permute(c: &mut CubieCube, corners_only: bool) -> Result<Stage, SolveError> {
+    let mut macros = if corners_only { Macro::auf() } else { Vec::new() };
+    macros.extend(rotations(&["U R U' L' U R' U' L", "L' U R U' L U R' U'"]));
+    let set = MacroSet::new(macros);
     let goal = |x: &CubieCube| {
+        if corners_only {
+            return first_layer_corners_done(x) && top_corners_placed(x);
+        }
         two_layers_done(x) && top_edges_oriented(x) && top_edges_placed(x) && top_corners_placed(x)
     };
     let step = macro_step(c, &set, "Échanger les coins (3-cycle)".into(), 3, &goal)?;
@@ -353,7 +366,7 @@ fn yellow_corners_permute(c: &mut CubieCube) -> Result<Stage, SolveError> {
 /// On garde le cube fixe et on amène chaque coin mal orienté en haut à droite
 /// avec U. Pendant l'étape, `(R' D' R D)` dérange les couches du bas, qui se
 /// remettent en place d'elles-mêmes quand tous les coins jaunes sont orientés.
-fn yellow_corners_orient(c: &mut CubieCube) -> Result<Stage, SolveError> {
+pub(crate) fn yellow_corners_orient(c: &mut CubieCube) -> Result<Stage, SolveError> {
     let twist = parse_moves("R' D' R D R' D' R D").unwrap();
     let u = Move::new(crate::moves::Face::U, 1);
     let mut steps = Vec::new();

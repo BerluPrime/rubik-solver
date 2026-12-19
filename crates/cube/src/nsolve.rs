@@ -1,9 +1,10 @@
 //! Point d'entrée du solveur N×N : types de solution, vérification des pièces, et
 //! résolution du 3×3 (réutilise le solveur « méthode débutant »).
 
-use crate::facelet::{corner_name, edge_name, CORNER_COLOR, EDGE_COLOR};
+use crate::facelet::{corner_name, edge_name, Color, CORNER_COLOR, EDGE_COLOR};
 use crate::ncube::{corner_facelets_n, wing_facelets_n, NCube};
 use crate::nmove::{format_nmoves, NMove};
+use crate::n2x2::solve_2x2;
 use crate::solver::{solve, SolveError};
 
 /// Une sous-étape : placer une pièce, ou appliquer un algorithme.
@@ -53,14 +54,22 @@ pub fn check_pieces(cube: &NCube) -> Result<(), SolveError> {
     let impossible = |msg: String| SolveError::Impossible(msg);
     cube.validate().map_err(|e| impossible(e.to_string()))?;
     let n = cube.n();
+    let mut seen = [false; 8];
+    let mut twist = 0usize;
     for (k, facelets) in corner_facelets_n(n).iter().enumerate() {
         let colors = facelets.map(|f| cube.get(f));
-        let real = CORNER_COLOR
-            .iter()
-            .any(|c| (0..3).any(|r| (0..3).all(|i| c[(i + r) % 3] == colors[i])));
-        if !real {
+        let piece = CORNER_COLOR.iter().position(|c| (0..3).any(|r| (0..3).all(|i| c[(i + r) % 3] == colors[i])));
+        let Some(piece) = piece else {
             return Err(impossible(format!("le coin en {} a des couleurs impossibles", corner_name(k))));
+        };
+        if std::mem::replace(&mut seen[piece], true) {
+            return Err(impossible(format!("le coin {} apparaît deux fois", corner_name(piece))));
         }
+        // Orientation : rang de la facette jaune ou blanche dans le coin.
+        twist += colors.iter().position(|c| matches!(c, Color::U | Color::D)).unwrap_or(0);
+    }
+    if twist % 3 != 0 {
+        return Err(impossible("un coin est tourné sur lui-même : impossible avec un vrai cube".into()));
     }
     if n >= 4 {
         let mut counts = [0usize; 12];
@@ -95,6 +104,9 @@ pub fn check_pieces(cube: &NCube) -> Result<(), SolveError> {
 pub fn nsolve(cube: &NCube) -> Result<NSolution, SolveError> {
     check_pieces(cube)?;
     let n = cube.n();
+    if n == 2 {
+        return Ok(NSolution { n, stages: solve_2x2(cube)? });
+    }
     if n != 3 {
         return Err(SolveError::Internal("à venir".into()));
     }
@@ -138,7 +150,6 @@ pub fn nsolve(cube: &NCube) -> Result<NSolution, SolveError> {
 mod tests {
     use super::*;
     use crate::cubie::CubieCube;
-    use crate::facelet::Color;
     use crate::moves::Face;
     use crate::facelet::{CORNER_FACELET, EDGE_FACELET};
     use crate::scramble::{random_scramble, Rng};
