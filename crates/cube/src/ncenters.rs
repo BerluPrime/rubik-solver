@@ -440,23 +440,37 @@ pub(crate) fn solve_centers(cube: &mut NCube) -> Result<Vec<NStage>, SolveError>
         algorithm: format_nmoves(n, &[m]),
         moves: vec![m],
     };
-    let z = NMove::rotation(Face::F, n, 1);
-    cube.apply(z);
-    centers.turn(z);
-    let mut steps = vec![rotation_step("Tourner le cube (z)", z)];
-    // Après z : le rouge (ancien L) est en haut, l'orange (ancien R) en bas.
-    let last_four = [
-        (Face::F, "Centre vert"),
-        (Face::U, "Centre rouge"),
-        (Face::B, "Centre bleu"),
-        (Face::D, "Centre orange"),
-    ];
-    for (face, label) in last_four {
-        steps.push(centers.solve_face(cube, face, label)?);
-    }
-    let z_back = z.inverse();
-    cube.apply(z_back);
-    steps.push(rotation_step("Remettre le cube (z')", z_back));
+    let side_faces_done = [Face::R, Face::F, Face::L, Face::B].iter().all(|&f| {
+        let i = f.index();
+        (1..n - 1).all(|r| (1..n - 1).all(|c| cube.get(i * n * n + r * n + c) == Color::ALL[i]))
+    });
+    let steps = if side_faces_done {
+        // Rien à former : ni z ni z' pour rien.
+        vec![NStep {
+            label: "Centres vert, rouge, bleu et orange".into(),
+            algorithm: "déjà en place".into(),
+            moves: Vec::new(),
+        }]
+    } else {
+        let z = NMove::rotation(Face::F, n, 1);
+        cube.apply(z);
+        centers.turn(z);
+        let mut steps = vec![rotation_step("Tourner le cube (z)", z)];
+        // Après z : le rouge (ancien L) est en haut, l'orange (ancien R) en bas.
+        let last_four = [
+            (Face::F, "Centre vert"),
+            (Face::U, "Centre rouge"),
+            (Face::B, "Centre bleu"),
+            (Face::D, "Centre orange"),
+        ];
+        for (face, label) in last_four {
+            steps.push(centers.solve_face(cube, face, label)?);
+        }
+        let z_back = z.inverse();
+        cube.apply(z_back);
+        steps.push(rotation_step("Remettre le cube (z')", z_back));
+        steps
+    };
     let second = NStage {
         name: "4 derniers centres".into(),
         goal: "Le blanc et le jaune passent sur les côtés (z) ; on forme vert, rouge, bleu, orange \
@@ -513,6 +527,25 @@ mod tests {
         stages.iter().flat_map(|s| s.steps.iter().map(|st| st.label.as_str())).collect()
     }
 
+    /// Centres déjà faits (arêtes en désordre) : l'étape « 4 derniers centres » ne joue rien,
+    /// pas même les rotations z et z'.
+    #[test]
+    fn centers_already_done_play_nothing() {
+        for n in [4, 6] {
+            let mut rng = Rng::new(800 + n as u64);
+            let mut cube = scrambled(&mut rng, n);
+            solve_centers(&mut cube).unwrap();
+            assert!(centers_done(&cube));
+            let before = cube.clone();
+            let stages = solve_centers(&mut cube).unwrap();
+            assert_eq!(cube, before, "n = {n}");
+            for stage in &stages {
+                assert_eq!(stage.move_count(), 0, "n = {n} : {} {:?}", stage.name, labels(&stages));
+            }
+            assert!(!labels(&stages).iter().any(|l| l.contains("(z")), "n = {n} : {:?}", labels(&stages));
+        }
+    }
+
     #[test]
     fn centers_solved_random() {
         for (n, count) in [(4, 20), (5, 20), (6, 5), (7, 5)] {
@@ -550,13 +583,9 @@ mod tests {
             let mut cube = NCube::solved(n);
             let stages = solve_centers(&mut cube).unwrap();
             assert!(cube.is_solved());
-            assert_eq!(labels(&stages), LABELS);
+            assert_eq!(labels(&stages), ["Centre blanc", "Centre jaune", "Centres vert, rouge, bleu et orange"]);
             for step in stages.iter().flat_map(|s| &s.steps) {
-                let expected = match step.label.as_str() {
-                    "Tourner le cube (z)" | "Remettre le cube (z')" => 1,
-                    _ => 0,
-                };
-                assert_eq!(step.moves.len(), expected, "n = {n}, {}", step.label);
+                assert!(step.moves.is_empty(), "n = {n}, {}", step.label);
             }
         }
     }

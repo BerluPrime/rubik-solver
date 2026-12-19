@@ -1,6 +1,8 @@
 //! Point d'entrée du solveur N×N : types de solution, vérification des pièces, et
 //! résolution du 3×3 (réutilise le solveur « méthode débutant »).
 
+use std::collections::HashMap;
+
 use crate::cubie::CubieCube;
 use crate::facelet::{
     corner_name, edge_name, from_facelets, Color, Facelets, CORNER_COLOR, EDGE_COLOR, from_facelets_unchecked,
@@ -8,7 +10,7 @@ use crate::facelet::{
 use crate::n2x2::solve_2x2;
 use crate::nalgs::{oll_parity, pll_parity};
 use crate::ncenters::solve_centers;
-use crate::ncube::{corner_facelets_n, wing_facelets_n, NCube};
+use crate::ncube::{corner_facelets_n, facelet_geometry_n, wing_facelets_n, NCube};
 use crate::nedges::solve_edges;
 use crate::nmove::{format_nmoves, NMove};
 use crate::solver::{solve_with_hook, ParityHook, SolveError, Stage};
@@ -104,6 +106,42 @@ pub fn check_pieces(cube: &NCube) -> Result<(), SolveError> {
                     n - 2
                 )));
             }
+        }
+        wings_chirality(cube)?;
+    }
+    Ok(())
+}
+
+/// Sens des ailes : chaque aile (hors aile du milieu) a une paire de couleurs et un sens ;
+/// pour une paire et une orbite données, les deux ailes symétriques ont des sens opposés et
+/// chaque (paire, orbite, sens) apparaît exactement une fois. Une aile peinte à l'envers
+/// casse ce compte.
+fn wings_chirality(cube: &NCube) -> Result<(), SolveError> {
+    let n = cube.n();
+    let w = n - 2;
+    let mut counts: HashMap<(usize, usize, i32), usize> = HashMap::new();
+    for (k, (_, pair)) in wing_facelets_n(n).into_iter().enumerate() {
+        let t = k % w;
+        if n % 2 == 1 && t == w / 2 {
+            continue;
+        }
+        let [a, b] = pair.map(|f| cube.get(f));
+        // Facette portant la couleur d'indice le plus faible, puis l'autre.
+        let [fx, fy] = if (a as usize) < (b as usize) { pair } else { [pair[1], pair[0]] };
+        let (x, y) = (cube.get(fx), cube.get(fy));
+        let (nx, ny) = (facelet_geometry_n(n, fx).1, facelet_geometry_n(n, fy).1);
+        let cross = [
+            nx[1] * ny[2] - nx[2] * ny[1],
+            nx[2] * ny[0] - nx[0] * ny[2],
+            nx[0] * ny[1] - nx[1] * ny[0],
+        ];
+        let (pos, _) = facelet_geometry_n(n, pair[0]);
+        let chirality = (0..3).map(|i| cross[i] * pos[i]).sum::<i32>().signum();
+        let key = (x as usize * 6 + y as usize, t.min(w - 1 - t), chirality);
+        let count = counts.entry(key).or_insert(0);
+        *count += 1;
+        if *count > 1 {
+            return Err(SolveError::Impossible(format!("une aile {}-{} est montée à l'envers", x.name_fr(), y.name_fr())));
         }
     }
     Ok(())
@@ -224,10 +262,17 @@ pub fn nsolve(cube: &NCube) -> Result<NSolution, SolveError> {
     }
     let mut stages = Vec::new();
     let mut work = cube.clone();
-    if n % 2 == 1 {
-        let rotation = cube
-            .orientation_to_standard()
-            .ok_or_else(|| SolveError::Impossible("centres impossibles".into()))?;
+    // N impair : les centres fixes donnent l'orientation. N pair : seulement si les centres
+    // sont déjà faits (cube réduit, tourné) ; sinon la résolution des centres s'en charge.
+    let rotation = if n % 2 == 1 {
+        Some(
+            cube.orientation_to_standard()
+                .ok_or_else(|| SolveError::Impossible("centres impossibles".into()))?,
+        )
+    } else {
+        cube.united_centers_orientation()
+    };
+    if let Some(rotation) = rotation {
         work.apply_all(&rotation);
         if !rotation.is_empty() {
             stages.push(NStage {
@@ -309,6 +354,70 @@ mod tests {
         assert!(cube.is_solved());
         // Un cube déjà orienté n'a pas d'étape 0.
         assert_eq!(nsolve(&NCube::solved(3)).unwrap().stages.len(), 7);
+    }
+
+    /// Cube pair déjà réduit (centres unis, arêtes appariées) mais tourné : une rotation du
+    /// cube entier suffit, rien à refaire.
+    #[test]
+    fn nsolve_even_solved_rotated() {
+        for n in [4, 6] {
+            for turn in ["x", "y", "z2"] {
+                let mut cube = NCube::solved(n);
+                cube.apply_all(&parse_nmoves(n, turn).unwrap());
+                let ns = nsolve(&cube).unwrap_or_else(|e| panic!("n = {n}, {turn} : {e}"));
+                assert_eq!(ns.stages[0].name, "Orienter le cube", "n = {n}, {turn}");
+                assert_eq!(ns.stages[0].steps.len(), 1);
+                assert_eq!(ns.stages[0].moves().len(), 1, "n = {n}, {turn}");
+                assert_eq!(ns.stages[0].goal, "Jaune en haut, vert devant");
+                let mut replay = cube.clone();
+                replay.apply_all(&ns.moves());
+                assert!(replay.is_solved(), "n = {n}, {turn}");
+            }
+        }
+    }
+
+    /// 4×4 déjà réduit puis tourné : ni centres ni arêtes à refaire.
+    #[test]
+    fn nsolve_even_reduced_rotated_keeps_centers_and_edges() {
+        let mut cube = NCube::solved(4);
+        cube.apply_all(&parse_nmoves(4, "R U F x").unwrap());
+        let ns = assert_solves(&cube);
+        assert_eq!(ns.stages[0].name, "Orienter le cube");
+        for stage in &ns.stages[1..] {
+            if ["Centres blanc et jaune", "4 derniers centres", "Appariement des arêtes", "Deux dernières arêtes"]
+                .contains(&stage.name.as_str())
+            {
+                assert_eq!(stage.move_count(), 0, "{} : {:?}", stage.name, stage.moves());
+            }
+        }
+    }
+
+    /// Une aile peinte à l'envers (deux couleurs échangées) est refusée tout de suite.
+    #[test]
+    fn check_pieces_rejects_flipped_wing() {
+        for n in 4..=7 {
+            let mut cube = NCube::solved(n);
+            let [f0, f1] = wing_facelets_n(n)[0].1;
+            let (a, b) = (cube.get(f0), cube.get(f1));
+            cube.set(f0, b);
+            cube.set(f1, a);
+            let started = std::time::Instant::now();
+            let result = nsolve(&cube);
+            assert!(matches!(result, Err(SolveError::Impossible(_))), "n = {n} : {result:?}");
+            assert!(started.elapsed().as_millis() < 500, "n = {n} : trop lent");
+        }
+    }
+
+    /// Les cubes légitimes passent la vérification des ailes.
+    #[test]
+    fn check_pieces_accepts_scrambles() {
+        let mut rng = Rng::new(31);
+        for n in 4..=7 {
+            for _ in 0..30 {
+                let cube = scrambled(n, &mut rng);
+                check_pieces(&cube).unwrap_or_else(|e| panic!("n = {n} : {e}"));
+            }
+        }
     }
 
     #[test]

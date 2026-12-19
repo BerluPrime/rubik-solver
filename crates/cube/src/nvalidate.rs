@@ -46,6 +46,49 @@ impl NCube {
         None
     }
 
+    /// N pair : si les centres de chaque face sont unis (centres faits, quelle que soit
+    /// l'orientation du cube), la plus courte suite de rotations `x y z` qui les met aux
+    /// couleurs standard ; `None` si des centres ne sont pas faits ou si deux faces ont la
+    /// même couleur.
+    pub(crate) fn united_centers_orientation(&self) -> Option<Vec<NMove>> {
+        let n = self.n;
+        if n % 2 == 1 || n < 4 {
+            return None;
+        }
+        let united = (0..6).all(|f| {
+            let first = self.get(f * n * n + n + 1);
+            (1..n - 1).all(|r| (1..n - 1).all(|c| self.get(f * n * n + r * n + c) == first))
+        });
+        if !united {
+            return None;
+        }
+        let standard = |c: &NCube| Face::ALL.iter().all(|&f| c.get(f.index() * n * n + n + 1) == Color::ALL[f.index()]);
+        let rotations: Vec<NMove> = [Face::R, Face::U, Face::F]
+            .iter()
+            .flat_map(|&f| (1..=3).map(move |t| NMove::rotation(f, n, t)))
+            .collect();
+        if standard(self) {
+            return Some(vec![]);
+        }
+        for &a in &rotations {
+            let mut one = self.clone();
+            one.apply(a);
+            if standard(&one) {
+                return Some(vec![a]);
+            }
+        }
+        for &a in &rotations {
+            for &b in &rotations {
+                let mut two = self.clone();
+                two.apply_all(&[a, b]);
+                if standard(&two) {
+                    return Some(vec![a, b]);
+                }
+            }
+        }
+        None
+    }
+
     /// Vérifie qu'un état saisi est cohérent : comptage des couleurs, centres (N impair),
     /// et pour le 3×3 la validité complète (pièces existantes, orientations, parité).
     pub fn validate(&self) -> Result<(), NCubeError> {
