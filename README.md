@@ -1,11 +1,11 @@
 # Rubik's Cube Solver 3D — Rust
 
-Résout un Rubik's Cube 3x3 avec la **méthode débutant (couche par couche)** et
-montre la résolution **étape par étape** : dans le terminal, ou en **3D animée**.
+Résout un Rubik's Cube de **2×2 à 7×7** : la **méthode débutant (couche par couche)**
+pour le 3×3, la **réduction** pour les grands cubes. La résolution se montre
+**étape par étape**, dans le terminal ou en **3D animée**.
 
 Le visualiseur accepte aussi des cubes de **2×2 à 7×7** : on peut les peindre
-facette par facette et les manipuler au clavier ou à la souris. (La résolution des
-tailles autres que 3×3 est le prochain chantier.)
+facette par facette et les manipuler au clavier ou à la souris.
 
 ```
 cargo run --release -p rubik-viewer        # visualiseur 3D
@@ -25,6 +25,7 @@ crates/
 │   ├── ncube.rs     cube N×N (2 à 7) par facettes, mouvements de couches
 │   ├── nmove.rs     notation N×N (2R, Rw, 3Rw, x y z), mélanges N×N
 │   ├── nvalidate.rs validation d'un cube peint, orientation standard, pont 3×3
+│   ├── nsolve.rs    résolution N×N : 2×2, 3×3, réduction des grands cubes
 │   ├── scramble.rs  mélanges aléatoires reproductibles (graine)
 │   ├── search.rs    IDDFS sur un alphabet d'algorithmes
 │   └── solver.rs    les 7 étapes
@@ -61,18 +62,43 @@ chaque sous-étape indique ceux qu'elle utilise.
 Une solution fait en général 100 à 150 coups : c'est normal pour la méthode
 débutant, qui privilégie la compréhension.
 
+## Les étapes des grands cubes
+
+Un cube 4×4 à 7×7 est ramené à un 3×3 (**réduction**), puis résolu comme ci-dessus.
+Le 2×2 se résout en étapes sur ses coins. Pour n ≥ 4 :
+
+1. **Centres** : chaque centre est rempli par des commutateurs sur les couches
+   intérieures (`r U l' U' r' U l U'`), face après face.
+2. **Arêtes** : les arêtes sont appariées par groupes (insertions `r U r'`),
+   jusqu'à ce que chaque arête du 3×3 virtuel soit complète.
+3. **Deux dernières arêtes** : les deux dernières arêtes se placent avec
+   `Dw R F' U R' F Dw'` ; une arête retournée se corrige avec `R U R' F R' F' R`.
+4. **Résolution 3×3** : le cube réduit est résolu par les 7 étapes. Deux
+   **parités** n'existent que sur les cubes pairs, et sont traitées au moment où elles
+   apparaissent :
+   - **parité OLL**, à la **croix jaune** : une arête retournée seule,
+     corrigée par `r2 B2 U2 l U2 r' U2 r U2 F2 r F2 l' B2 r2` ;
+   - **parité PLL**, à l'**alignement des arêtes jaunes** : deux arêtes échangées,
+     corrigées par `r2 U2 r2 Uw2 r2 u2`.
+5. **2×2** : sur un 2×2 seul, les coins sont placés et orientés directement.
+
+Chaque algorithme est annoncé avec la sous-étape qui l'utilise ; les tests vérifient
+chacun par son effet sur le cube.
+
 ## Ligne de commande
 
 ```bash
 rubik                                    # mélange aléatoire de 25 coups
 rubik --seed 7                           # mélange reproductible
+rubik --size 5 --seed 7                  # cube 5x5 (2 à 7, 3 par défaut)
+rubik --size 4 -s "Rw U 2R' F"           # mélange en notation N×N
 rubik -s "R U R' U' F2 D L2 B'"          # ton mélange
 rubik -f UUUUUUUUURRRRRRRRRFFFFFFFFFDDDDDDDDDLLLLLLLLLBBBBBBBBB
 rubik -n                                 # afficher le patron du cube après chaque étape
 rubik --plain                            # sans couleurs ANSI
 ```
 
-`-f` prend les 54 facettes face par face, dans l'ordre **U R F D L B**, chaque
+`-f` prend 6·N² facettes (54 pour un 3×3, N déduit de la longueur) face par face, dans l'ordre **U R F D L B**, chaque
 face lue ligne par ligne comme sur le patron. Chaque lettre désigne la face dont
 le centre a cette couleur : U jaune, R orange, F vert, D blanc, L rouge, B bleu.
 Un cube impossible (coin tourné, arête retournée, deux pièces échangées) est refusé.
@@ -149,5 +175,5 @@ met en surbrillance le coup joué.
 ## Pistes
 
 - Méthode CFOP (F2L, OLL, PLL) ou solveur optimal (Kociemba, deux phases) en mode « expert »
-- Solveur N×N par réduction (centres, appariement des arêtes, parités, puis 3×3)
+- Solveur N×N plus court (méthodes avancées, tables de parités) ou 8×8 et plus
 - Export web (macroquad compile vers WebAssembly)

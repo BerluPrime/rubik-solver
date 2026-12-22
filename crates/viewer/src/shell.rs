@@ -1,8 +1,11 @@
 //! Les trois modes du visualiseur (Setup, Manipulation, Résolution) et ce qu'ils
 //! partagent : le cube, la caméra et les messages.
 
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
 use cube::{
-    format_moves, format_nmoves, random_nscramble, random_scramble, Color as CubeColor, CubieCube, Face, NCube,
+    nsolve, NSolution,
+    format_nmoves, random_nscramble, Color as CubeColor, Face, NCube,
     NMove, Rng, MAX_SIZE, MIN_SIZE,
 };
 use macroquad::prelude::*;
@@ -19,6 +22,59 @@ use crate::ui::{draw_mode_banner, measure, text, wrap, ACCENT, DIM, DONE, ERROR,
 
 /// Durée d'affichage d'un message (secondes).
 const MESSAGE_SECS: f32 = 4.0;
+
+/// Résolution en cours dans un thread : au plus une à la fois.
+struct SolveJob {
+    pending: Option<Receiver<Result<NSolution, String>>>,
+    pending_start: NCube,
+    label: String,
+}
+
+impl SolveJob {
+    fn new() -> SolveJob {
+        SolveJob { pending: None, pending_start: NCube::solved(3), label: String::new() }
+    }
+
+    /// Lance `work` sur `start` dans un thread. Sans effet (false) si un calcul est déjà en cours.
+    fn start<F>(&mut self, start: NCube, label: String, work: F) -> bool
+    where
+        F: FnOnce(NCube) -> Result<NSolution, String> + Send + 'static,
+    {
+        if self.pending.is_some() {
+            return false;
+        }
+        let (tx, rx) = mpsc::channel();
+        let input = start.clone();
+        std::thread::spawn(move || {
+            // Récepteur abandonné (annulation) : l'envoi échoue, c'est voulu.
+            let _ = tx.send(work(input));
+        });
+        self.pending = Some(rx);
+        self.pending_start = start;
+        self.label = label;
+        true
+    }
+
+    /// Le résultat s'il est prêt (le calcul n'est alors plus en cours).
+    fn poll(&mut self) -> Option<Result<NSolution, String>> {
+        let result = match self.pending.as_ref()?.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err("Le calcul de la solution a echoue".to_string()),
+        };
+        self.pending = None;
+        Some(result)
+    }
+
+    /// Abandonne le calcul : le thread finit seul, son résultat est ignoré.
+    fn cancel(&mut self) {
+        self.pending = None;
+    }
+
+    fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -46,6 +102,8 @@ pub struct Shell {
     click_start: Option<Vec2>,
     /// Changement de taille en attente de confirmation (taille, secondes restantes).
     pending_size: Option<(usize, f32)>,
+    /// Le calcul de solution en arrière-plan.
+    job: SolveJob,
     /// Le lecteur, en mode Résolution.
     player: Option<Player>,
     orbit: Orbit,
@@ -64,6 +122,7 @@ impl Shell {
             setup: SetupState::new(),
             click_start: None,
             pending_size: None,
+            job: SolveJob::new(),
             player: None,
             orbit: Orbit::default(),
             last_mouse: None,
@@ -72,7 +131,7 @@ impl Shell {
         };
         if mode == Mode::Solve {
             shell.mode = Mode::Play;
-            shell.start_solving(label);
+            shell.request_solve(label);
         }
         shell
     }
@@ -85,12 +144,37 @@ impl Shell {
         self.message = Some((msg.into(), MESSAGE_SECS, ACCENT));
     }
 
-    /// Passe en Résolution depuis l'état courant, ou affiche pourquoi c'est impossible.
-    fn start_solving(&mut self, label: String) {
+    /// Lance le calcul de la solution de l'état courant (sans effet s'il y en a déjà un).
+    fn request_solve(&mut self, label: String) {
         self.animator.finish_all(&mut self.cube);
-        match Player::new(self.cube.clone(), label) {
-            Ok(p) => {
-                self.player = Some(p);
+        self.solve_for(self.cube.clone(), label);
+    }
+
+    fn solve_for(&mut self, start: NCube, label: String) {
+        if self.job.start(start, label, |c| nsolve(&c).map_err(|e| e.to_string())) {
+            self.message = Some(("Calcul de la solution...".into(), f32::INFINITY, ACCENT));
+        }
+    }
+
+    /// Abandonne le calcul en cours et son message.
+    fn cancel_solve(&mut self) {
+        if self.job.is_pending() {
+            self.job.cancel();
+            self.message = None;
+        }
+    }
+
+    /// Reçoit le résultat du calcul : lecture, ou message d'erreur (le mode ne change pas).
+    fn poll_solve(&mut self) {
+        let Some(result) = self.job.poll() else { return };
+        self.message = None;
+        match result {
+            Ok(solution) => {
+                let p = Player::new(self.job.pending_start.clone(), std::mem::take(&mut self.job.label), solution);
+                self.player = Some(match self.player.take() {
+                    Some(old) => p.with_settings_of(&old),
+                    None => p,
+                });
                 self.mode = Mode::Solve;
             }
             Err(e) => self.say(e),
@@ -121,7 +205,10 @@ impl Shell {
         // Caractères réellement tapés (indépendants de la disposition du clavier)
         let typed: Vec<char> = std::iter::from_fn(get_char_pressed).collect();
 
+        self.poll_solve();
+
         if is_key_pressed(KeyCode::Tab) {
+            self.cancel_solve();
             self.on_tab();
             return;
         }
@@ -228,14 +315,11 @@ impl Shell {
 
     fn update_solve(&mut self, dt: f32) {
         if is_key_pressed(KeyCode::M) {
-            let scramble = random_scramble(&mut Rng::from_time(), 25);
-            let start = NCube::from_cubie(&CubieCube::from_moves(&scramble));
-            if let Ok(p) = Player::new(start, format_moves(&scramble)) {
-                self.player = Some(match &self.player {
-                    Some(old) => p.with_settings_of(old),
-                    None => p,
-                });
-            }
+            let n = self.cube.n();
+            let scramble = random_nscramble(&mut Rng::from_time(), n);
+            let mut start = NCube::solved(n);
+            start.apply_all(&scramble);
+            self.solve_for(start, format_nmoves(n, &scramble));
         }
         if let Some(p) = &mut self.player {
             p.update(dt);
@@ -276,6 +360,7 @@ impl Shell {
                     self.play.prefix = KeyPrefix::default();
                 }
                 'm' => {
+                    self.cancel_solve();
                     self.animator.finish_all(&mut self.cube);
                     let scramble = random_nscramble(&mut Rng::from_time(), n);
                     self.cube.apply_all(&scramble);
@@ -298,7 +383,7 @@ impl Shell {
             }
         }
         if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
-            self.start_solving("etat manipule".into());
+            self.request_solve("etat manipule".into());
         }
         self.animator.update(dt, &mut self.cube);
     }
@@ -505,5 +590,57 @@ impl Shell {
         for (k, line) in lines.iter().enumerate() {
             text(line, x, top + 26.0 + 28.0 * k as f32, 22.0, *color);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    fn wait(job: &mut SolveJob) -> Result<NSolution, String> {
+        let t = Instant::now();
+        loop {
+            if let Some(r) = job.poll() {
+                return r;
+            }
+            assert!(t.elapsed() < Duration::from_secs(5), "le calcul ne finit pas");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn pending_solve_is_single() {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let mut job = SolveJob::new();
+        let r1 = runs.clone();
+        assert!(job.start(NCube::solved(3), "a".into(), move |c| {
+            r1.fetch_add(1, Ordering::SeqCst);
+            nsolve(&c).map_err(|e| e.to_string())
+        }));
+        let r2 = runs.clone();
+        assert!(!job.start(NCube::solved(3), "b".into(), move |_| {
+            r2.fetch_add(1, Ordering::SeqCst);
+            Err("jamais".into())
+        }));
+        assert!(job.is_pending());
+        assert_eq!(job.label, "a");
+        assert!(wait(&mut job).is_ok());
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert!(!job.is_pending());
+        // Un nouveau calcul est possible une fois le premier terminé.
+        assert!(job.start(NCube::solved(3), "c".into(), |_| Err("x".into())));
+        assert_eq!(wait(&mut job).unwrap_err(), "x");
+    }
+
+    #[test]
+    fn cancel_clears_pending_and_ignores_result() {
+        let mut job = SolveJob::new();
+        assert!(job.start(NCube::solved(3), "a".into(), |_| Err("x".into())));
+        job.cancel();
+        assert!(!job.is_pending());
+        assert!(job.poll().is_none());
     }
 }

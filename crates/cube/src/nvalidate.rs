@@ -1,9 +1,9 @@
 //! Validation d'un cube N×N saisi à la main, orientation standard et pont avec le 3×3.
 
 use crate::cubie::CubieCube;
-use crate::facelet::{from_facelets, to_facelets, Color, Facelets};
+use crate::facelet::{from_facelets, to_facelets, Color, Facelets, CORNER_FACELET, EDGE_FACELET};
 use crate::moves::Face;
-use crate::ncube::{NCube, NCubeError};
+use crate::ncube::{corner_facelets_n, wing_facelets_n, NCube, NCubeError};
 use crate::nmove::NMove;
 
 /// Facette du centre fixe de `face` ; n'existe que pour N impair.
@@ -24,6 +24,49 @@ impl NCube {
         let standard = |c: &NCube| {
             Face::ALL.iter().all(|&f| c.get(center_facelet(n, f).unwrap()) == Color::ALL[f.index()])
         };
+        if standard(self) {
+            return Some(vec![]);
+        }
+        for &a in &rotations {
+            let mut one = self.clone();
+            one.apply(a);
+            if standard(&one) {
+                return Some(vec![a]);
+            }
+        }
+        for &a in &rotations {
+            for &b in &rotations {
+                let mut two = self.clone();
+                two.apply_all(&[a, b]);
+                if standard(&two) {
+                    return Some(vec![a, b]);
+                }
+            }
+        }
+        None
+    }
+
+    /// N pair : si les centres de chaque face sont unis (centres faits, quelle que soit
+    /// l'orientation du cube), la plus courte suite de rotations `x y z` qui les met aux
+    /// couleurs standard ; `None` si des centres ne sont pas faits ou si deux faces ont la
+    /// même couleur.
+    pub(crate) fn united_centers_orientation(&self) -> Option<Vec<NMove>> {
+        let n = self.n;
+        if n % 2 == 1 || n < 4 {
+            return None;
+        }
+        let united = (0..6).all(|f| {
+            let first = self.get(f * n * n + n + 1);
+            (1..n - 1).all(|r| (1..n - 1).all(|c| self.get(f * n * n + r * n + c) == first))
+        });
+        if !united {
+            return None;
+        }
+        let standard = |c: &NCube| Face::ALL.iter().all(|&f| c.get(f.index() * n * n + n + 1) == Color::ALL[f.index()]);
+        let rotations: Vec<NMove> = [Face::R, Face::U, Face::F]
+            .iter()
+            .flat_map(|&f| (1..=3).map(move |t| NMove::rotation(f, n, t)))
+            .collect();
         if standard(self) {
             return Some(vec![]);
         }
@@ -67,6 +110,47 @@ impl NCube {
 
     pub fn from_cubie(c: &CubieCube) -> NCube {
         NCube { n: 3, facelets: to_facelets(c).to_vec() }
+    }
+
+    /// Le 3×3 que voit un cube réduit : coins, première aile de chaque arête (celle de
+    /// l'orbite la plus proche du bord) et facette (1,1) de chaque centre.
+    pub(crate) fn reduced_to_3x3(&self) -> Facelets {
+        let n = self.n;
+        let mut f = [Color::U; 54];
+        for (slots, target) in corner_facelets_n(n).iter().zip(CORNER_FACELET) {
+            for k in 0..3 {
+                f[target[k]] = self.get(slots[k]);
+            }
+        }
+        for (e, pair) in wing_facelets_n(n).into_iter().step_by(n - 2) {
+            for k in 0..2 {
+                f[EDGE_FACELET[e][k]] = self.get(pair[k]);
+            }
+        }
+        for face in 0..6 {
+            f[face * 9 + 4] = self.get(face * n * n + n + 1);
+        }
+        f
+    }
+
+    /// Le cube N×N dont chaque autocollant du 3×3 `c` couvre tout son bloc.
+    pub(crate) fn from_reduced(n: usize, c: &CubieCube) -> NCube {
+        let small = to_facelets(c);
+        let block = |k: usize| match k {
+            0 => 0..1,
+            1 => 1..n - 1,
+            _ => n - 1..n,
+        };
+        let mut cube = NCube::solved(n);
+        for (i, &color) in small.iter().enumerate() {
+            let (face, k) = (i / 9, i % 9);
+            for r in block(k / 3) {
+                for col in block(k % 3) {
+                    cube.set(face * n * n + r * n + col, color);
+                }
+            }
+        }
+        cube
     }
 
     /// Convertit un 3×3 (sans le réorienter) vers le modèle par pièces du solveur.

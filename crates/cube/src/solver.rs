@@ -20,6 +20,7 @@ use std::sync::OnceLock;
 use crate::cubie::*;
 use crate::facelet::{corner_name, edge_name};
 use crate::moves::{format_moves, parse_moves, simplify, Move};
+use crate::nsolve::NStep;
 use crate::search::{Macro, MacroSet};
 
 /// Une sous-étape : placer une pièce, ou appliquer un algorithme.
@@ -68,6 +69,8 @@ impl Solution {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SolveError {
     Invalid(CubeError),
+    /// Cube N×N impossible à obtenir en tournant un vrai cube (message lisible).
+    Impossible(String),
     Internal(String),
 }
 
@@ -75,6 +78,7 @@ impl fmt::Display for SolveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SolveError::Invalid(e) => write!(f, "cube invalide : {e}"),
+            SolveError::Impossible(e) => write!(f, "cube impossible : {e}"),
             SolveError::Internal(e) => write!(f, "erreur interne du solveur : {e}"),
         }
     }
@@ -94,23 +98,55 @@ const CROSS_EDGES: [usize; 4] = [DF, DR, DB, DL];
 const FIRST_LAYER_CORNERS: [usize; 4] = [DFR, DLF, DBL, DRB];
 const MIDDLE_EDGES: [usize; 4] = [FR, FL, BL, BR];
 
+/// Crochet appelé au début de la croix jaune (`oll`) et des arêtes jaunes (`pll`) : il peut
+/// corriger une parité de grand cube en modifiant `c`, et renvoie alors la sous-étape.
+pub(crate) trait ParityHook {
+    fn oll(&mut self, c: &mut CubieCube) -> Option<NStep>;
+    fn pll(&mut self, c: &mut CubieCube) -> Option<NStep>;
+}
+
+/// Pas de parité : le 3×3 ordinaire.
+pub(crate) struct NoParity;
+
+impl ParityHook for NoParity {
+    fn oll(&mut self, _: &mut CubieCube) -> Option<NStep> {
+        None
+    }
+    fn pll(&mut self, _: &mut CubieCube) -> Option<NStep> {
+        None
+    }
+}
+
 /// Résout le cube et renvoie la solution découpée en étapes.
 pub fn solve(cube: &CubieCube) -> Result<Solution, SolveError> {
     cube.verify()?;
+    Ok(solve_with_hook(cube, &mut NoParity)?.0)
+}
+
+/// Comme `solve`, mais sans `verify` : l'arête retournée et la parité sont laissées au
+/// crochet. Renvoie aussi les sous-étapes de parité, avec l'indice de l'étape de la
+/// solution en tête de laquelle elles se placent.
+pub(crate) fn solve_with_hook(
+    cube: &CubieCube,
+    hook: &mut dyn ParityHook,
+) -> Result<(Solution, Vec<(usize, NStep)>), SolveError> {
     let mut c = *cube;
-    let stages = vec![
-        white_cross(&mut c),
-        first_layer(&mut c)?,
-        second_layer(&mut c)?,
-        yellow_cross(&mut c)?,
-        yellow_edges(&mut c)?,
-        yellow_corners_permute(&mut c)?,
-        yellow_corners_orient(&mut c)?,
-    ];
+    let mut parity = Vec::new();
+    let mut stages = vec![white_cross(&mut c), first_layer(&mut c, false)?, second_layer(&mut c)?];
+    if let Some(step) = hook.oll(&mut c) {
+        parity.push((stages.len(), step));
+    }
+    stages.push(yellow_cross(&mut c)?);
+    if let Some(step) = hook.pll(&mut c) {
+        parity.push((stages.len(), step));
+    }
+    stages.push(yellow_edges(&mut c)?);
+    stages.push(yellow_corners_permute(&mut c, false)?);
+    stages.push(yellow_corners_orient(&mut c)?);
     if !c.is_solved() {
         return Err(SolveError::Internal("le cube n'est pas résolu à la fin".into()));
     }
-    Ok(Solution { stages })
+    Ok((Solution { stages }, parity))
 }
 
 // ---------------------------------------------------------------------------
@@ -134,6 +170,10 @@ fn top_edges_oriented(c: &CubieCube) -> bool {
 
 fn top_edges_placed(c: &CubieCube) -> bool {
     (0..4).all(|i| c.ep[i] as usize == i)
+}
+
+fn first_layer_corners_done(c: &CubieCube) -> bool {
+    FIRST_LAYER_CORNERS.iter().all(|&k| c.corner_solved(k))
 }
 
 fn top_corners_placed(c: &CubieCube) -> bool {
@@ -247,7 +287,8 @@ fn macro_step(
 // ---------------------------------------------------------------------------
 // Étape 2 : coins de la première couronne
 
-fn first_layer(c: &mut CubieCube) -> Result<Stage, SolveError> {
+/// `corners_only` : ignore croix et arêtes (le 2×2 n'en a pas).
+pub(crate) fn first_layer(c: &mut CubieCube, corners_only: bool) -> Result<Stage, SolveError> {
     let mut macros = Macro::auf();
     macros.extend(rotations(&["R U R'", "R U' R'", "R U2 R'", "F' U F", "F' U' F", "F' U2 F"]));
     let set = MacroSet::new(macros);
@@ -255,7 +296,9 @@ fn first_layer(c: &mut CubieCube) -> Result<Stage, SolveError> {
     let mut steps = Vec::new();
     for k in 0..4 {
         let done = &FIRST_LAYER_CORNERS[..=k];
-        let goal = |x: &CubieCube| cross_done(x) && done.iter().all(|&p| x.corner_solved(p));
+        let goal = |x: &CubieCube| {
+            (corners_only || cross_done(x)) && done.iter().all(|&p| x.corner_solved(p))
+        };
         let label = format!("Coin {}", corner_name(FIRST_LAYER_CORNERS[k]));
         steps.push(macro_step(c, &set, label, 6, &goal)?);
     }
@@ -331,9 +374,15 @@ fn yellow_edges(c: &mut CubieCube) -> Result<Stage, SolveError> {
 // ---------------------------------------------------------------------------
 // Étape 6 : placement des coins jaunes
 
-fn yellow_corners_permute(c: &mut CubieCube) -> Result<Stage, SolveError> {
-    let set = MacroSet::new(rotations(&["U R U' L' U R' U' L", "L' U R U' L U R' U'"]));
+/// `corners_only` : ignore les arêtes ; ajoute U au jeu (parité impaire possible sur un 2×2).
+pub(crate) fn yellow_corners_permute(c: &mut CubieCube, corners_only: bool) -> Result<Stage, SolveError> {
+    let mut macros = if corners_only { Macro::auf() } else { Vec::new() };
+    macros.extend(rotations(&["U R U' L' U R' U' L", "L' U R U' L U R' U'"]));
+    let set = MacroSet::new(macros);
     let goal = |x: &CubieCube| {
+        if corners_only {
+            return first_layer_corners_done(x) && top_corners_placed(x);
+        }
         two_layers_done(x) && top_edges_oriented(x) && top_edges_placed(x) && top_corners_placed(x)
     };
     let step = macro_step(c, &set, "Échanger les coins (3-cycle)".into(), 3, &goal)?;
@@ -350,7 +399,7 @@ fn yellow_corners_permute(c: &mut CubieCube) -> Result<Stage, SolveError> {
 /// On garde le cube fixe et on amène chaque coin mal orienté en haut à droite
 /// avec U. Pendant l'étape, `(R' D' R D)` dérange les couches du bas, qui se
 /// remettent en place d'elles-mêmes quand tous les coins jaunes sont orientés.
-fn yellow_corners_orient(c: &mut CubieCube) -> Result<Stage, SolveError> {
+pub(crate) fn yellow_corners_orient(c: &mut CubieCube) -> Result<Stage, SolveError> {
     let twist = parse_moves("R' D' R D R' D' R D").unwrap();
     let u = Move::new(crate::moves::Face::U, 1);
     let mut steps = Vec::new();
